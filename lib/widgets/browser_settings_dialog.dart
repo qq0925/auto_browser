@@ -198,6 +198,16 @@ class _BrowserSettingsDialogState extends State<BrowserSettingsDialog> {
                           activeColor: Colors.blue,
                           contentPadding: EdgeInsets.zero,
                         ),
+                        SwitchListTile(
+                          title: Text('无图模式（全局）',
+                              style: TextStyle(color: textColor)),
+                          subtitle: Text('屏蔽网页图片与背景图，降低内存并提升挂机速度',
+                              style: TextStyle(color: Colors.grey, fontSize: 12)),
+                          value: provider.isNoImageMode,
+                          onChanged: (value) => provider.toggleNoImageMode(value),
+                          activeColor: Colors.blue,
+                          contentPadding: EdgeInsets.zero,
+                        ),
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: Text('网页字体大小',

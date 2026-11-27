@@ -192,6 +192,8 @@ class _BrowserViewState extends State<BrowserView> {
       injectionTime: UserScriptInjectionTime.AT_DOCUMENT_END,
     ));
 
+    final isNoImage = browserProvider.isNoImageForTab(widget.tab);
+
     // 通用/桌面端浮窗广告安全拦截脚本（欢迎页与官方起始页严格加入白名单免拦截）
     if (browserProvider.isAdBlockEnabled) {
       initialScripts.add(UserScript(
@@ -206,6 +208,65 @@ class _BrowserViewState extends State<BrowserView> {
               style.id = '_auok_adblock_style';
               style.textContent = '.popup-ad, .app-download-bar, .open-app-btn, .modal-ad, .bottom-ad, #app-banner { display: none !important; }';
               (document.head || document.documentElement).appendChild(style);
+            } catch(e) {}
+          })();
+        ''',
+        injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+      ));
+    }
+
+    // 无图模式：文档解析前阻止背景图片及桌面端 <img> 网络请求（保留 alt 与点击区域不破坏脚本操作）
+    if (isNoImage) {
+      initialScripts.add(UserScript(
+        source: '''
+          (function() {
+            try {
+              var href = window.location.href || '';
+              if (href.indexOf('welcome.html') !== -1 || href.indexOf('welcome_2.html') !== -1 || href.indexOf('test.txsj.ink') !== -1 || href.indexOf('about:blank') !== -1 || href.indexOf('about:srcdoc') !== -1) {
+                return;
+              }
+              var style = document.createElement('style');
+              style.id = '_auok_no_image_style';
+              style.textContent = '* { background-image: none !important; } picture > source { display: none !important; }';
+              (document.head || document.documentElement).appendChild(style);
+
+              if (${Platform.isWindows ? 'true' : 'false'}) {
+                var stripImg = function(img) {
+                  if (!img || img.tagName !== 'IMG') return;
+                  if (img.hasAttribute('srcset')) img.removeAttribute('srcset');
+                  var s = img.getAttribute('src');
+                  if (s && s.indexOf('data:') !== 0) {
+                    img.setAttribute('data-auok-noimg-src', s);
+                    img.removeAttribute('src');
+                  }
+                };
+                var observer = new MutationObserver(function(mutations) {
+                  for (var i = 0; i < mutations.length; i++) {
+                    var m = mutations[i];
+                    if (m.type === 'attributes' && m.target) {
+                      stripImg(m.target);
+                    } else if (m.addedNodes) {
+                      for (var j = 0; j < m.addedNodes.length; j++) {
+                        var node = m.addedNodes[j];
+                        if (node.nodeType === 1) {
+                          if (node.tagName === 'IMG') {
+                            stripImg(node);
+                          } else if (node.querySelectorAll) {
+                            var imgs = node.querySelectorAll('img');
+                            for (var k = 0; k < imgs.length; k++) stripImg(imgs[k]);
+                          }
+                        }
+                      }
+                    }
+                  }
+                });
+                observer.observe(document.documentElement || document, {
+                  childList: true,
+                  subtree: true,
+                  attributes: true,
+                  attributeFilter: ['src', 'srcset']
+                });
+              }
             } catch(e) {}
           })();
         ''',
@@ -629,55 +690,80 @@ class _BrowserViewState extends State<BrowserView> {
                   ? ForceDark.ON
                   : ForceDark.OFF,
               algorithmicDarkeningAllowed: true,
-              contentBlockers:
-                  (browserProvider.isAdBlockEnabled && !Platform.isWindows)
-                      ? [
-                          ContentBlocker(
-                            trigger: ContentBlockerTrigger(
-                              urlFilter:
-                                  ".*(doubleclick\\.net|googlesyndication\\.com|adservice\\.google|pos\\.baidu\\.com|cpro\\.baidustatic\\.com|eclick\\.baidu\\.com|ad\\.toutiao\\.com|adnxs\\.com|popads\\.net|adroll\\.com).*",
-                              unlessTopUrl: [
-                                ".*welcome.*",
-                                ".*test\\.txsj\\.ink.*",
-                                "file:///.*",
-                                "about:blank",
-                              ],
-                              unlessDomain: [
-                                "test.txsj.ink",
-                                "txsj.ink",
-                              ],
-                            ),
-                            action: ContentBlockerAction(
-                              type: ContentBlockerActionType.BLOCK,
-                            ),
+              blockNetworkImage: isNoImage,
+              loadsImagesAutomatically: !isNoImage,
+              contentBlockers: !Platform.isWindows
+                  ? [
+                      if (browserProvider.isAdBlockEnabled) ...[
+                        ContentBlocker(
+                          trigger: ContentBlockerTrigger(
+                            urlFilter:
+                                ".*(doubleclick\\.net|googlesyndication\\.com|adservice\\.google|pos\\.baidu\\.com|cpro\\.baidustatic\\.com|eclick\\.baidu\\.com|ad\\.toutiao\\.com|adnxs\\.com|popads\\.net|adroll\\.com).*",
+                            unlessTopUrl: [
+                              ".*welcome.*",
+                              ".*test\\.txsj\\.ink.*",
+                              "file:///.*",
+                              "about:blank",
+                            ],
+                            unlessDomain: [
+                              "test.txsj.ink",
+                              "txsj.ink",
+                            ],
                           ),
-                          ContentBlocker(
-                            trigger: ContentBlockerTrigger(
-                              urlFilter: ".*",
-                              unlessTopUrl: [
-                                ".*welcome.*",
-                                ".*test\\.txsj\\.ink.*",
-                                "file:///.*",
-                                "about:blank",
-                              ],
-                              unlessDomain: [
-                                "test.txsj.ink",
-                                "txsj.ink",
-                              ],
-                              resourceType: [
-                                ContentBlockerTriggerResourceType.IMAGE,
-                                ContentBlockerTriggerResourceType.RAW,
-                                ContentBlockerTriggerResourceType.SCRIPT,
-                              ],
-                            ),
-                            action: ContentBlockerAction(
-                              type: ContentBlockerActionType.CSS_DISPLAY_NONE,
-                              selector:
-                                  ".ad, .ads, .advert, .advertisement, [id^='ad-'], [class^='ad-'], .popup-ad, .app-download-bar, .open-app-btn, .modal-ad, .bottom-ad, #app-banner",
-                            ),
+                          action: ContentBlockerAction(
+                            type: ContentBlockerActionType.BLOCK,
                           ),
-                        ]
-                      : [],
+                        ),
+                        ContentBlocker(
+                          trigger: ContentBlockerTrigger(
+                            urlFilter: ".*",
+                            unlessTopUrl: [
+                              ".*welcome.*",
+                              ".*test\\.txsj\\.ink.*",
+                              "file:///.*",
+                              "about:blank",
+                            ],
+                            unlessDomain: [
+                              "test.txsj.ink",
+                              "txsj.ink",
+                            ],
+                            resourceType: [
+                              ContentBlockerTriggerResourceType.IMAGE,
+                              ContentBlockerTriggerResourceType.RAW,
+                              ContentBlockerTriggerResourceType.SCRIPT,
+                            ],
+                          ),
+                          action: ContentBlockerAction(
+                            type: ContentBlockerActionType.CSS_DISPLAY_NONE,
+                            selector:
+                                ".ad, .ads, .advert, .advertisement, [id^='ad-'], [class^='ad-'], .popup-ad, .app-download-bar, .open-app-btn, .modal-ad, .bottom-ad, #app-banner",
+                          ),
+                        ),
+                      ],
+                      if (isNoImage)
+                        ContentBlocker(
+                          trigger: ContentBlockerTrigger(
+                            urlFilter: ".*",
+                            unlessTopUrl: [
+                              ".*welcome.*",
+                              ".*test\\.txsj\\.ink.*",
+                              "file:///.*",
+                              "about:blank",
+                            ],
+                            unlessDomain: [
+                              "test.txsj.ink",
+                              "txsj.ink",
+                            ],
+                            resourceType: [
+                              ContentBlockerTriggerResourceType.IMAGE,
+                            ],
+                          ),
+                          action: ContentBlockerAction(
+                            type: ContentBlockerActionType.BLOCK,
+                          ),
+                        ),
+                    ]
+                  : [],
             ),
             initialUserScripts:
                 UnmodifiableListView<UserScript>(initialScripts),
@@ -691,12 +777,15 @@ class _BrowserViewState extends State<BrowserView> {
                     browserProvider.getUserAgentString(widget.tab.customUserAgent);
                 final targetMode =
                     browserProvider.getPreferredContentModeForTab(widget.tab);
+                final noImageEnabled = browserProvider.isNoImageForTab(widget.tab);
                 await controller.setSettings(
                   settings: InAppWebViewSettings(
                     userAgent: targetUa,
                     preferredContentMode: targetMode,
                     supportMultipleWindows: false,
                     textZoom: browserProvider.textZoom,
+                    blockNetworkImage: noImageEnabled,
+                    loadsImagesAutomatically: !noImageEnabled,
                   ),
                 );
                 if (browserProvider.textZoom != 100) {
@@ -854,6 +943,14 @@ class _BrowserViewState extends State<BrowserView> {
                   if (browserProvider.textZoom != 100) {
                     try {
                       browserProvider.applyFontSizeToController(controller);
+                    } catch (_) {}
+                  }
+
+                  // 补强注入无图模式（兼容动态加载与桌面端）
+                  if (browserProvider.isNoImageForTab(widget.tab)) {
+                    try {
+                      await browserProvider.applyNoImageModeToController(
+                          controller, true);
                     } catch (_) {}
                   }
 

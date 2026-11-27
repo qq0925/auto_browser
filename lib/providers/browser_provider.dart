@@ -301,6 +301,102 @@ class BrowserProvider extends ChangeNotifier {
     _saveTabsState();
   }
 
+  bool _isNoImageMode = false;
+  bool get isNoImageMode => _isNoImageMode;
+
+  /// 判断指定标签页当前是否处于无图模式（优先读取单标签覆盖，null 时继承全局开关）
+  bool isNoImageForTab(BrowserTab? tab) {
+    if (tab != null && tab.noImageMode != null) {
+      return tab.noImageMode!;
+    }
+    return _isNoImageMode;
+  }
+
+  /// 构建或应用无图模式到指定 WebView 控制器
+  Future<void> applyNoImageModeToController(
+      InAppWebViewController controller, bool enabled) async {
+    try {
+      await controller.setSettings(
+        settings: InAppWebViewSettings(
+          blockNetworkImage: enabled,
+          loadsImagesAutomatically: !enabled,
+        ),
+      );
+    } catch (_) {}
+
+    try {
+      if (enabled) {
+        await controller.evaluateJavascript(source: '''
+          (function() {
+            try {
+              var href = window.location.href || '';
+              if (href.indexOf('welcome.html') !== -1 || href.indexOf('welcome_2.html') !== -1 || href.indexOf('test.txsj.ink') !== -1 || href.indexOf('about:blank') !== -1 || href.indexOf('about:srcdoc') !== -1) {
+                return;
+              }
+              var styleId = '_auok_no_image_style';
+              if (!document.getElementById(styleId)) {
+                var style = document.createElement('style');
+                style.id = styleId;
+                style.textContent = '* { background-image: none !important; } picture > source { display: none !important; }';
+                (document.head || document.documentElement).appendChild(style);
+              }
+              var imgs = document.querySelectorAll('img');
+              for (var i = 0; i < imgs.length; i++) {
+                var img = imgs[i];
+                if (img.getAttribute('srcset')) {
+                  img.removeAttribute('srcset');
+                }
+                var curSrc = img.getAttribute('src');
+                if (curSrc && curSrc.indexOf('data:') !== 0) {
+                  img.setAttribute('data-auok-noimg-src', curSrc);
+                  img.removeAttribute('src');
+                }
+              }
+            } catch(e) {}
+          })();
+        ''');
+      } else {
+        await controller.evaluateJavascript(source: '''
+          (function() {
+            try {
+              var style = document.getElementById('_auok_no_image_style');
+              if (style && style.parentNode) {
+                style.parentNode.removeChild(style);
+              }
+              var imgs = document.querySelectorAll('img[data-auok-noimg-src]');
+              for (var i = 0; i < imgs.length; i++) {
+                var orig = imgs[i].getAttribute('data-auok-noimg-src');
+                if (orig) {
+                  imgs[i].setAttribute('src', orig);
+                  imgs[i].removeAttribute('data-auok-noimg-src');
+                }
+              }
+            } catch(e) {}
+          })();
+        ''');
+      }
+    } catch (_) {}
+  }
+
+  /// 切换全局无图模式，并立即同步到所有已打开且未单独覆盖的标签页
+  void toggleNoImageMode(bool value) async {
+    _isNoImageMode = value;
+    notifyListeners();
+    _saveTabsState();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('browser_no_image_mode', value);
+    } catch (_) {}
+
+    for (final tab in _tabs) {
+      if (tab.controller != null && tab.noImageMode == null) {
+        try {
+          await applyNoImageModeToController(tab.controller!, value);
+        } catch (_) {}
+      }
+    }
+  }
+
   // 已移除调试模式开关（_isDebugModeEnabled / toggleDebugMode）
 
   /// 设置网页字体大小并立即应用到所有打开的标签页
@@ -469,7 +565,7 @@ class BrowserProvider extends ChangeNotifier {
     }
   }
 
-  /// 更新单个标签窗口的自定义设置（窗口名称、UA、代理信息）
+  /// 更新单个标签窗口的自定义设置（窗口名称、UA、代理信息、无图模式）
   Future<void> updateTabCustomSettings(
     int index,
     String? customName,
@@ -479,6 +575,8 @@ class BrowserProvider extends ChangeNotifier {
     String? proxyPort,
     String? proxyUsername,
     String? proxyPassword,
+    bool? noImageMode,
+    bool updateNoImageMode = false,
     bool reloadIfNeeded = false,
   }) async {
     if (index < 0 || index >= _tabs.length) return;
@@ -493,6 +591,10 @@ class BrowserProvider extends ChangeNotifier {
     tab.customUserAgent =
         (normalizedUa != null && normalizedUa.isNotEmpty) ? normalizedUa : null;
 
+    if (updateNoImageMode) {
+      tab.noImageMode = noImageMode;
+    }
+
     final prevProxySignature = tab.proxySignature;
     if (proxyMode != null) tab.proxyMode = proxyMode;
     if (proxyHost != null) tab.proxyHost = proxyHost.trim();
@@ -505,6 +607,7 @@ class BrowserProvider extends ChangeNotifier {
       await applyProxyForTab(tab);
     }
 
+    final effectiveNoImage = isNoImageForTab(tab);
     if (tab.controller != null) {
       try {
         await tab.controller!.setSettings(
@@ -512,8 +615,11 @@ class BrowserProvider extends ChangeNotifier {
             userAgent: getUserAgentString(tab.customUserAgent),
             preferredContentMode: getPreferredContentModeForTab(tab),
             supportMultipleWindows: false,
+            blockNetworkImage: effectiveNoImage,
+            loadsImagesAutomatically: !effectiveNoImage,
           ),
         );
+        await applyNoImageModeToController(tab.controller!, effectiveNoImage);
         // Windows 切换代理会通过 BrowserView 重建 WebView2 环境，无需在旧控制器上重复 reload
         if (reloadIfNeeded && (!Platform.isWindows || !proxyChanged)) {
           await tab.controller!.reload();
@@ -663,6 +769,15 @@ class BrowserProvider extends ChangeNotifier {
     _saveTabsState();
   }
 
+  /// 明确展开脚本管理器抽屉
+  void openScriptPanel() {
+    if (!_isScriptPanelExpanded) {
+      _isScriptPanelExpanded = true;
+      notifyListeners();
+      _saveTabsState();
+    }
+  }
+
   /// 明确收起/收纳脚本管理器抽屉
   void closeScriptPanel() {
     if (_isScriptPanelExpanded) {
@@ -784,6 +899,7 @@ class BrowserProvider extends ChangeNotifier {
           'url': url,
           'title': tab.title,
           'scriptFilePath': tab.scriptFilePath,
+          'noImageMode': tab.noImageMode,
         };
       }));
 
@@ -798,6 +914,7 @@ class BrowserProvider extends ChangeNotifier {
         'fontSize': _fontSize, // Save FontSize
         'autoLeaveMode': _autoLeaveMode,
         'isAdBlockEnabled': _isAdBlockEnabled,
+        'isNoImageMode': _isNoImageMode,
       };
 
       await prefs.setString('last_tabs', jsonEncode(dataToSave));
@@ -817,6 +934,7 @@ class BrowserProvider extends ChangeNotifier {
         _keepScreenOn = data['keepScreenOn'] ?? false;
         _autoLeaveMode = data['autoLeaveMode'] ?? false;
         _isAdBlockEnabled = data['isAdBlockEnabled'] ?? true;
+        _isNoImageMode = data['isNoImageMode'] ?? false;
         _searchEngine = data['searchEngine'] ?? 'Baidu';
         _userAgent = data['userAgent'] ?? defaultUserAgentType;
         _fontSize = data['fontSize'] ?? '普通';
@@ -824,6 +942,11 @@ class BrowserProvider extends ChangeNotifier {
         if (_keepScreenOn) {
           await WakelockPlus.enable();
         }
+      }
+
+      // 独立持久化读取 browser_no_image_mode，确保冷启动稳定记住全局无图模式开关
+      if (prefs.containsKey('browser_no_image_mode')) {
+        _isNoImageMode = prefs.getBool('browser_no_image_mode') ?? _isNoImageMode;
       }
 
       // 独立持久化读取 browser_user_agent，优先级高于 last_tabs，确保冷启动 100% 记住用户选择的 UA
@@ -939,11 +1062,14 @@ class BrowserProvider extends ChangeNotifier {
         if (tab.controller != null &&
             (tab.customUserAgent == null || tab.customUserAgent!.trim().isEmpty)) {
           try {
+            final effectiveNoImage = isNoImageForTab(tab);
             tab.controller!.setSettings(
               settings: InAppWebViewSettings(
                 userAgent: getUserAgentString(type),
                 preferredContentMode: _getPreferredContentMode(type),
                 supportMultipleWindows: false,
+                blockNetworkImage: effectiveNoImage,
+                loadsImagesAutomatically: !effectiveNoImage,
               ),
             );
             if (tab == currentTab) {

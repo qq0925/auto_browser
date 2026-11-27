@@ -39,6 +39,10 @@ class BrowserTab {
 
   String executionMode = '极速'; // 全局执行模式：极速 / 稳定
 
+  bool hasCustomExecutionConfig = false; // 是否包含标签页独立的运行参数配置
+
+  final Map<String, String> variables = {}; // 当前标签页独立的跨步骤动态变量字典
+
   List<Script> scripts = []; // 添加每个标签页自己的脚本列表
 
   double progress; // 网页加载进度
@@ -52,6 +56,7 @@ class BrowserTab {
   String? customName; // 自定义窗口名称
 
   String? customUserAgent; // 自定义UA（可为预设键名或完整UA字符串，null表示继承全局设置）
+  bool? noImageMode; // 单标签无图模式覆盖：null 跟随全局，true 强制开启，false 强制关闭
   String proxyMode; // 代理模式：关闭 / wap代理 / 自定义
   String proxyHost; // 代理服务器地址
   String proxyPort; // 代理服务器端口
@@ -241,6 +246,7 @@ class BrowserTab {
     this.progress = 0.0,
     this.customName,
     this.customUserAgent,
+    this.noImageMode,
     this.proxyMode = '关闭',
     this.proxyHost = '',
     this.proxyPort = '',

@@ -1,8 +1,11 @@
 import 'dart:convert';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:auto_browser/models/browser_tab.dart';
+import 'package:auto_browser/models/script.dart';
 import 'package:auto_browser/providers/script_provider.dart';
+import 'package:auto_browser/widgets/bottom_grid_menu.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -160,6 +163,60 @@ void main() {
       expect(testTab.scripts.length, 1);
       expect(testTab.scripts[0].type, '输入框提交');
       expect(testTab.scripts[0].params['提交按钮文字'], '提交表单');
+    });
+
+    test('防吞脚本保护：切换侧边栏调用 cancelLastRecordingIfRecent 不得删除已有或刚录制的脚本', () {
+      scriptProvider.stopRecording();
+      scriptProvider.addScript(Script(type: '点击文字', params: {'点击文本': '手动步骤'}));
+      scriptProvider.cancelLastRecordingIfRecent();
+      expect(testTab.scripts.length, 1);
+
+      scriptProvider.startRecording();
+      scriptProvider.handleScriptMessage(
+        '点击文字|${json.encode({'text': '刚录制的按钮', 'index': 1, 'total': 1})}',
+      );
+      scriptProvider.cancelLastRecordingIfRecent();
+      expect(testTab.scripts.length, 2);
+      expect(testTab.scripts.last.params['点击文本'], '刚录制的按钮');
+    });
+
+    test('已有同名“点击文字”脚本时开始录制并提交表单，不得误删原有脚本', () async {
+      scriptProvider.stopRecording();
+      scriptProvider.addScript(Script(type: '点击文字', params: {'点击文本': '提交'}));
+      // 模拟用户先已存在脚本列表，间隔后开始录制
+      scriptProvider.startRecording();
+      await Future.delayed(const Duration(milliseconds: 1250));
+      scriptProvider.handleScriptMessage(
+        '点击提交按钮|${json.encode({
+          '按钮文本': '提交',
+          '表单数据': {'key': 'val'},
+        })}',
+      );
+
+      expect(testTab.scripts.length, 2);
+      expect(testTab.scripts[0].type, '点击文字');
+      expect(testTab.scripts[1].type, '输入框提交');
+    });
+
+    testWidgets('BottomGridMenu 在录制中自动切换显示“停止录制”', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: BottomGridMenu(
+              onBookmarksHistory: () {},
+              onAutoRefresh: () {},
+              onRecordScript: () {},
+              onCookieManager: () {},
+              onDownloads: () {},
+              onSettings: () {},
+              isRecording: true,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('停止录制'), findsOneWidget);
+      expect(find.text('录制脚本'), findsNothing);
     });
   });
 }

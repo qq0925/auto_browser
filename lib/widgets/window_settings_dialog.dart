@@ -21,6 +21,7 @@ class WindowSettingsDialog extends StatefulWidget {
 class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
   static const String _inheritUaKey = '跟随总设置';
   static const String _customUaKey = '自定义';
+  static const String _inheritNoImageKey = '跟随总设置';
 
   late final TextEditingController _nameController;
   late final TextEditingController _proxyHostController;
@@ -31,6 +32,7 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
 
   late String _proxyMode;
   late String _selectedUaMode;
+  late String _noImageSetting;
   bool _isUpdatingUaProgrammatically = false;
   String? _errorText;
 
@@ -48,6 +50,10 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
     _proxyPortController = TextEditingController(text: tab.proxyPort);
     _proxyUserController = TextEditingController(text: tab.proxyUsername);
     _proxyPassController = TextEditingController(text: tab.proxyPassword);
+
+    _noImageSetting = tab.noImageMode == null
+        ? _inheritNoImageKey
+        : (tab.noImageMode! ? '开启' : '关闭');
 
     final rawUa = tab.customUserAgent?.trim();
     String initialUaText;
@@ -91,6 +97,7 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
       _proxyUserController.clear();
       _proxyPassController.clear();
       _selectedUaMode = _inheritUaKey;
+      _noImageSetting = _inheritNoImageKey;
       _errorText = null;
       _setUaTextProgrammatically(browser.currentUserAgentString);
     });
@@ -128,6 +135,10 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
           : uaInput;
     }
 
+    final bool? finalNoImageMode = _noImageSetting == '开启'
+        ? true
+        : (_noImageSetting == '关闭' ? false : null);
+
     await browser.updateTabCustomSettings(
       widget.tabIndex,
       _nameController.text,
@@ -138,6 +149,8 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
       proxyUsername:
           _proxyMode == '自定义' ? _proxyUserController.text.trim() : '',
       proxyPassword: _proxyMode == '自定义' ? _proxyPassController.text : '',
+      noImageMode: finalNoImageMode,
+      updateNoImageMode: true,
       reloadIfNeeded: true,
     );
 
@@ -614,6 +627,72 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
                           borderSide: const BorderSide(color: Colors.blue),
                         ),
                       ),
+                    ),
+
+                    const SizedBox(height: 16),
+
+                    // 4. 无图模式覆盖（单标签省流与提速）
+                    Row(
+                      children: [
+                        Text(
+                          '无图模式',
+                          style: TextStyle(
+                            color: labelColor,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _buildHelpButton(
+                          '跟随总设置：沿用浏览器设置中的全局无图开关。\n开启：仅当前标签页强制屏蔽图片加载，配合极速模式可明显提速并节省内存与流量。\n关闭：即使全局开启无图，本标签仍正常显示图片。',
+                          buttonBg,
+                          borderColor,
+                          labelColor,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      value: _noImageSetting,
+                      dropdownColor: bgColor,
+                      style: TextStyle(color: textColor, fontSize: 13),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 10),
+                        filled: true,
+                        fillColor: inputFill,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide: BorderSide(color: borderColor),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide: BorderSide(color: borderColor),
+                        ),
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: _inheritNoImageKey,
+                          child: Text(
+                            '跟随总设置（当前：${browser.isNoImageMode ? "开启" : "关闭"}）',
+                          ),
+                        ),
+                        const DropdownMenuItem(
+                          value: '开启',
+                          child: Text('开启（当前标签无图省流）'),
+                        ),
+                        const DropdownMenuItem(
+                          value: '关闭',
+                          child: Text('关闭（当前标签正常加载图片）'),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null) return;
+                        setState(() {
+                          _noImageSetting = value;
+                        });
+                      },
                     ),
 
                     if (_errorText != null) ...[
