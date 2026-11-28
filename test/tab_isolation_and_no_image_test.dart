@@ -14,6 +14,7 @@ import 'package:auto_browser/models/script.dart';
 import 'package:auto_browser/providers/browser_provider.dart';
 import 'package:auto_browser/providers/download_provider.dart';
 import 'package:auto_browser/providers/script_provider.dart';
+import 'package:auto_browser/services/background_keep_alive_service.dart';
 import 'package:auto_browser/widgets/add_script_dialog.dart';
 import 'package:auto_browser/widgets/browser_settings_dialog.dart';
 import 'package:auto_browser/widgets/right_script_panel.dart';
@@ -650,6 +651,32 @@ void main() {
           tester.renderObject<RenderBox>(containerFinder.first);
       expect(containerBox.size.height, lessThanOrEqualTo(24.0));
       expect(badgeBox.size.height, lessThanOrEqualTo(22.0));
+    });
+
+    test('回归：BackgroundKeepAliveService 多窗口执行计数与总开关联动', () async {
+      BackgroundKeepAliveService.resetForTest();
+      expect(BackgroundKeepAliveService.isEnabled, isTrue);
+      expect(BackgroundKeepAliveService.isKeepAliveActive, isFalse);
+
+      // 无执行任务时不会激活保活
+      await BackgroundKeepAliveService.syncExecutionCount(0);
+      expect(BackgroundKeepAliveService.isKeepAliveActive, isFalse);
+
+      // 多窗口并发启动后激活保活，完全归零后自动退出保活
+      await BackgroundKeepAliveService.syncExecutionCount(1);
+      expect(BackgroundKeepAliveService.isKeepAliveActive, isTrue);
+      await BackgroundKeepAliveService.syncExecutionCount(2);
+      expect(BackgroundKeepAliveService.isKeepAliveActive, isTrue);
+
+      // 关闭总开关时即使仍有任务运行也立即停用保活
+      await BackgroundKeepAliveService.setEnabled(false);
+      expect(BackgroundKeepAliveService.isKeepAliveActive, isFalse);
+
+      // 重开开关且任务仍在运行则恢复激活；任务全部结束后停止
+      await BackgroundKeepAliveService.setEnabled(true);
+      expect(BackgroundKeepAliveService.isKeepAliveActive, isTrue);
+      await BackgroundKeepAliveService.syncExecutionCount(0);
+      expect(BackgroundKeepAliveService.isKeepAliveActive, isFalse);
     });
   });
 }

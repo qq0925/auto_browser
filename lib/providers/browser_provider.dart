@@ -9,6 +9,7 @@ import '../models/browser_tab.dart';
 import '../models/browser_data.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import '../services/background_keep_alive_service.dart';
 import '../utils/welcome_manager.dart';
 
 class BrowserProvider extends ChangeNotifier {
@@ -18,6 +19,7 @@ class BrowserProvider extends ChangeNotifier {
   final List<HistoryItem> _history = [];
   bool _isDarkMode = false;
   bool _keepScreenOn = false;
+  bool _backgroundKeepAlive = true; // 脚本运行期间默认开启切后台保活
   bool _autoLeaveMode = false;
   bool _isScriptPanelExpanded = false; // Default to false (collapsed)
   String _searchEngine = 'Baidu'; // Default to Baidu
@@ -111,6 +113,7 @@ class BrowserProvider extends ChangeNotifier {
 
   bool get isDarkMode => _isDarkMode;
   bool get keepScreenOn => _keepScreenOn;
+  bool get backgroundKeepAlive => _backgroundKeepAlive;
   bool get autoLeaveMode => _autoLeaveMode;
   bool get isScriptPanelExpanded => _isScriptPanelExpanded;
   String get searchEngine => _searchEngine;
@@ -307,6 +310,14 @@ class BrowserProvider extends ChangeNotifier {
       WakelockPlus.disable();
     }
     notifyListeners();
+    _saveTabsState();
+  }
+
+  /// 开关「后台运行保活」（Android 启停前台常驻通知，iOS 启用切后台短时缓冲）
+  void toggleBackgroundKeepAlive(bool value) {
+    _backgroundKeepAlive = value;
+    unawaited(BackgroundKeepAliveService.setEnabled(value));
+    _safeNotifyListeners();
     _saveTabsState();
   }
 
@@ -958,6 +969,7 @@ class BrowserProvider extends ChangeNotifier {
           'currentIndex': _currentIndex,
           'isDarkMode': _isDarkMode,
           'keepScreenOn': _keepScreenOn,
+          'backgroundKeepAlive': _backgroundKeepAlive,
           'isScriptPanelExpanded': _isScriptPanelExpanded,
           'searchEngine': _searchEngine,
           'userAgent': _userAgent,
@@ -984,6 +996,7 @@ class BrowserProvider extends ChangeNotifier {
         final data = jsonDecode(tabsJson);
         _isDarkMode = data['isDarkMode'] ?? false;
         _keepScreenOn = data['keepScreenOn'] ?? false;
+        _backgroundKeepAlive = data['backgroundKeepAlive'] ?? true;
         _autoLeaveMode = data['autoLeaveMode'] ?? false;
         _isScriptPanelExpanded = data['isScriptPanelExpanded'] ?? false;
         _isAdBlockEnabled = data['isAdBlockEnabled'] ?? true;
@@ -992,6 +1005,7 @@ class BrowserProvider extends ChangeNotifier {
         _userAgent = data['userAgent'] ?? defaultUserAgentType;
         _fontSize = data['fontSize'] ?? '普通';
 
+        unawaited(BackgroundKeepAliveService.setEnabled(_backgroundKeepAlive));
         if (_keepScreenOn) {
           await WakelockPlus.enable();
         }

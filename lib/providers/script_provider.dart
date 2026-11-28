@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import '../models/script.dart';
+import '../services/background_keep_alive_service.dart';
 import '../services/script_executor.dart';
 import 'dart:convert';
 import 'dart:async';
@@ -722,10 +723,14 @@ return false;
     _activeExecutionCount++;
     _safeNotifyListeners();
 
-    // 自动化执行期间自动保持屏幕常亮与 CPU 保活
+    // 自动化执行期间自动保持屏幕常亮与原生后台保活服务
     try {
       await WakelockPlus.enable();
     } catch (_) {}
+    if (Platform.isAndroid && BackgroundKeepAliveService.isEnabled) {
+      unawaited(_ensureAndroidNotificationPermission());
+    }
+    unawaited(BackgroundKeepAliveService.syncExecutionCount(_activeExecutionCount));
 
     // Loop execution: 0 means infinite loop, otherwise loop the specified times
     int startScriptIndex = 0;
@@ -1036,6 +1041,7 @@ return false;
       if (_activeExecutionCount > 0) {
         _activeExecutionCount--;
       }
+      unawaited(BackgroundKeepAliveService.syncExecutionCount(_activeExecutionCount));
       if (_activeExecutionCount == 0) {
         _executionNotifyTimer?.cancel();
         _executionNotifyTimer = null;
@@ -1083,6 +1089,15 @@ return false;
       _isPaused = false;
     }
     notifyListeners();
+  }
+
+  Future<void> _ensureAndroidNotificationPermission() async {
+    try {
+      final androidPlugin = _flutterLocalNotificationsPlugin
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      await androidPlugin?.requestNotificationsPermission();
+    } catch (_) {}
   }
 
   String exportScript() {
@@ -1275,6 +1290,8 @@ return false;
       _currentTab!.isExecutingScript = false;
       _currentTab!.isPaused = false;
     }
+    _activeExecutionCount = 0;
+    unawaited(BackgroundKeepAliveService.syncExecutionCount(0));
     _executionNotifyTimer?.cancel();
     _executionNotifyTimer = null;
     _recordedTabs.clear();

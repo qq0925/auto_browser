@@ -1,6 +1,10 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/browser_provider.dart';
+import '../services/background_keep_alive_service.dart';
 import 'privacy_policy_dialog.dart';
 
 class BrowserSettingsDialog extends StatefulWidget {
@@ -10,14 +14,42 @@ class BrowserSettingsDialog extends StatefulWidget {
   State<BrowserSettingsDialog> createState() => _BrowserSettingsDialogState();
 }
 
-class _BrowserSettingsDialogState extends State<BrowserSettingsDialog> {
+class _BrowserSettingsDialogState extends State<BrowserSettingsDialog>
+    with WidgetsBindingObserver {
   String _cacheSizeText = '计算中...';
   bool _isClearingCache = false;
+  bool? _isIgnoringBatteryOpt;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadCacheSize();
+    _loadBatteryOptStatus();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _loadBatteryOptStatus();
+    }
+  }
+
+  Future<void> _loadBatteryOptStatus() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    final ignoring =
+        await BackgroundKeepAliveService.isIgnoringBatteryOptimizations();
+    if (mounted) {
+      setState(() {
+        _isIgnoringBatteryOpt = ignoring;
+      });
+    }
   }
 
   Future<void> _loadCacheSize() async {
@@ -188,6 +220,82 @@ class _BrowserSettingsDialogState extends State<BrowserSettingsDialog> {
                           activeColor: Colors.blue,
                           contentPadding: EdgeInsets.zero,
                         ),
+                        SwitchListTile(
+                          title: Text('后台运行保活',
+                              style: TextStyle(color: textColor)),
+                          subtitle: Text(
+                            !kIsWeb && Platform.isAndroid
+                                ? '运行脚本时开启前台常驻通知与 CPU 保活，降低切后台被杀概率'
+                                : (!kIsWeb && Platform.isIOS
+                                    ? '运行脚本时开启混音静音后台保活，切后台或锁屏继续执行（建议配无图模式）'
+                                    : '桌面端最小化窗口即可保持脚本持续执行（请关闭系统睡眠）'),
+                            style: const TextStyle(
+                                color: Colors.grey, fontSize: 12),
+                          ),
+                          value: provider.backgroundKeepAlive,
+                          onChanged: (value) =>
+                              provider.toggleBackgroundKeepAlive(value),
+                          activeColor: Colors.blue,
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                        if (!kIsWeb &&
+                            Platform.isAndroid &&
+                            provider.backgroundKeepAlive)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: isDarkMode
+                                  ? Colors.white.withValues(alpha: 0.05)
+                                  : Colors.blue.withValues(alpha: 0.06),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  _isIgnoringBatteryOpt == true
+                                      ? Icons.verified_user_outlined
+                                      : Icons.battery_saver_outlined,
+                                  size: 16,
+                                  color: _isIgnoringBatteryOpt == true
+                                      ? Colors.green
+                                      : Colors.orange,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _isIgnoringBatteryOpt == true
+                                        ? '电池优化白名单：已放行'
+                                        : '建议关闭系统电池优化（允许后台高耗电）',
+                                    style: TextStyle(
+                                      color: isDarkMode
+                                          ? Colors.white70
+                                          : Colors.black87,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                                if (_isIgnoringBatteryOpt != true)
+                                  TextButton(
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 4),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    onPressed: () async {
+                                      await BackgroundKeepAliveService
+                                          .requestIgnoreBatteryOptimizations();
+                                      await _loadBatteryOptStatus();
+                                    },
+                                    child: const Text('去设置',
+                                        style: TextStyle(fontSize: 12)),
+                                  ),
+                              ],
+                            ),
+                          ),
                         SwitchListTile(
                           title: Text('广告与浮窗拦截',
                               style: TextStyle(color: textColor)),
