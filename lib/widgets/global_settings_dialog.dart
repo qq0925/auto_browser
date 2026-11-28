@@ -248,6 +248,19 @@ class _GlobalSettingsDialogState extends State<GlobalSettingsDialog> {
                     child: TextButton(
                       onPressed: () {
                         final scriptProvider = context.read<ScriptProvider>();
+                        if (scriptProvider.isExecuting) {
+                          final messenger = ScaffoldMessenger.of(context);
+                          Navigator.pop(context);
+                          messenger
+                            ..clearSnackBars()
+                            ..showSnackBar(
+                              const SnackBar(
+                                content: Text('脚本正在运行或暂停中，请先停止后再修改设置'),
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+                          return;
+                        }
                         final delay = int.tryParse(_delayController.text) ?? 1000;
                         final loopCount =
                             int.tryParse(_loopCountController.text) ?? 1;

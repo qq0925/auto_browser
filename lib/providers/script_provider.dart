@@ -16,10 +16,15 @@ class ScriptProvider extends ChangeNotifier {
   final FlutterLocalNotificationsPlugin _flutterLocalNotificationsPlugin =
       FlutterLocalNotificationsPlugin();
 
+  late final Future<void> _initFuture;
+  bool _isDisposed = false;
+
   ScriptProvider() {
-    _init();
-    _loadScripts();
+    _initFuture = Future.wait([_init(), _loadScripts()]).then((_) {});
   }
+
+  /// 供启动流程与自动化测试显式等待异步初始化完成
+  Future<void> ensureInitialized() => _initFuture;
 
   Future<void> _init() async {
     if (Platform.isWindows) {
@@ -81,6 +86,7 @@ class ScriptProvider extends ChangeNotifier {
   }
 
   Future<void> Function({
+    BrowserTab? targetTab,
     String? preNavToken,
     String? preUrl,
     int? preLoadStartEpoch,
@@ -91,19 +97,32 @@ class ScriptProvider extends ChangeNotifier {
   Timer? _executionNotifyTimer;
   int _lastExecutionNotifyMs = 0;
 
+  void _safeNotifyListeners() {
+    if (!_isDisposed) {
+      notifyListeners();
+    }
+  }
+
+  void _emitRecordedAction(String actionDescription) {
+    if (!_isDisposed && !_lastRecordedActionController.isClosed) {
+      _lastRecordedActionController.add(actionDescription);
+    }
+  }
+
   void _notifyExecutionThrottled() {
+    if (_isDisposed) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (nowMs - _lastExecutionNotifyMs >= 80) {
       _executionNotifyTimer?.cancel();
       _executionNotifyTimer = null;
       _lastExecutionNotifyMs = nowMs;
-      notifyListeners();
+      _safeNotifyListeners();
       return;
     }
     _executionNotifyTimer ??= Timer(const Duration(milliseconds: 80), () {
       _executionNotifyTimer = null;
       _lastExecutionNotifyMs = DateTime.now().millisecondsSinceEpoch;
-      notifyListeners();
+      _safeNotifyListeners();
     });
   }
 
@@ -153,17 +172,18 @@ class ScriptProvider extends ChangeNotifier {
   void setVariable(String key, String value) {
     final targetVariables = _currentTab?.variables ?? _variables;
     targetVariables[key] = value;
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   void clearVariables() {
     final targetVariables = _currentTab?.variables ?? _variables;
     targetVariables.clear();
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   void setWaitForPageLoadCallback(
       Future<void> Function({
+        BrowserTab? targetTab,
         String? preNavToken,
         String? preUrl,
         int? preLoadStartEpoch,
@@ -173,6 +193,8 @@ class ScriptProvider extends ChangeNotifier {
     _waitForPageLoadCallback = callback;
   }
 
+  final Set<BrowserTab> _recordedTabs = {};
+
   void setCurrentTab(BrowserTab? tab) {
     _currentTab = tab;
     // 录制期间切换到其他已打开标签页时，立即补注入录制监听器，防止新标签页点击被漏录
@@ -180,15 +202,17 @@ class ScriptProvider extends ChangeNotifier {
         tab != null &&
         !tab.isExecutingScript &&
         tab.controller != null) {
+      _recordedTabs.add(tab);
       unawaited(tab.controller!.evaluateJavascript(source: recordingJs));
       unawaited(tab.controller!.addUserScript(userScript: recordingUserScript));
     }
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   Future<void> _loadScripts() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (_isDisposed) return;
 
       // Load global settings only (scripts are now tab-specific)
       _executionDelay = prefs.getInt('script_global_delay') ?? 1000;
@@ -200,7 +224,7 @@ class ScriptProvider extends ChangeNotifier {
       final savedMode = prefs.getString('script_global_mode');
       _executionMode = savedMode == '稳定' ? '稳定' : '极速';
       _currentTab?.executionMode = _executionMode;
-      notifyListeners();
+      _safeNotifyListeners();
     } catch (e) {
       debugPrint('Error loading global settings: $e');
     }
@@ -221,6 +245,7 @@ class ScriptProvider extends ChangeNotifier {
   }
 
   void setExecutionDelay(int delay) {
+    if (_currentTab?.isExecutingScript ?? false) return;
     _executionDelay = delay;
     if (_currentTab != null) {
       _currentTab!.executionDelay = _executionDelay;
@@ -232,6 +257,7 @@ class ScriptProvider extends ChangeNotifier {
   }
 
   void setDelayTimeUnit(TimeUnit unit) {
+    if (_currentTab?.isExecutingScript ?? false) return;
     _delayTimeUnit = unit;
 
     if (_currentTab != null) {
@@ -243,6 +269,7 @@ class ScriptProvider extends ChangeNotifier {
   }
 
   void setExecutionMode(String mode) {
+    if (_currentTab?.isExecutingScript ?? false) return;
     final normalized = mode == '稳定' ? '稳定' : '极速';
     _executionMode = normalized;
     if (_currentTab != null) {
@@ -254,6 +281,7 @@ class ScriptProvider extends ChangeNotifier {
   }
 
   void setLoopCount(int count) {
+    if (_currentTab?.isExecutingScript ?? false) return;
     _originalLoopCount = count;
     _remainingLoopCount = count;
     if (_currentTab != null) {
@@ -280,7 +308,10 @@ class ScriptProvider extends ChangeNotifier {
     if (_currentTab?.isExecutingScript ?? false) return;
     _isRecording = true;
     _ignoreRecordingUntil = null;
-    notifyListeners();
+    if (_currentTab != null) {
+      _recordedTabs.add(_currentTab!);
+    }
+    _safeNotifyListeners();
 
     // Inject recording script immediately if controller is available
     final controller = _currentTab?.controller;
@@ -295,15 +326,23 @@ class ScriptProvider extends ChangeNotifier {
   void stopRecording() {
     _isRecording = false;
     _ignoreRecordingUntil = null;
-    if (_currentTab?.controller != null) {
-      _currentTab!.controller!
-          .removeUserScript(userScript: recordingUserScript);
+    for (final tab in _recordedTabs) {
+      try {
+        tab.controller?.removeUserScript(userScript: recordingUserScript);
+      } catch (_) {}
     }
-    notifyListeners();
+    _recordedTabs.clear();
+    if (_currentTab?.controller != null) {
+      try {
+        _currentTab!.controller!
+            .removeUserScript(userScript: recordingUserScript);
+      } catch (_) {}
+    }
+    _safeNotifyListeners();
   }
 
   void clearScripts() {
-    if (_currentTab != null) {
+    if (_currentTab != null && !_currentTab!.isExecutingScript) {
       _currentTab!.scripts.clear();
       _currentTab!.scriptFilePath = null;
       notifyListeners();
@@ -311,7 +350,7 @@ class ScriptProvider extends ChangeNotifier {
   }
 
   void addScript(Script script) {
-    if (_currentTab != null) {
+    if (_currentTab != null && !_currentTab!.isExecutingScript) {
       _currentTab!.scripts.add(script);
       if (_isRecording) {
         _lastRecordTime = DateTime.now();
@@ -322,6 +361,7 @@ class ScriptProvider extends ChangeNotifier {
 
   void removeScript(int index) {
     if (_currentTab != null &&
+        !_currentTab!.isExecutingScript &&
         index >= 0 &&
         index < _currentTab!.scripts.length) {
       _currentTab!.scripts.removeAt(index);
@@ -331,6 +371,7 @@ class ScriptProvider extends ChangeNotifier {
 
   void toggleScriptEnabled(int index, bool value) {
     if (_currentTab != null &&
+        !_currentTab!.isExecutingScript &&
         index >= 0 &&
         index < _currentTab!.scripts.length) {
       _currentTab!.scripts[index].isEnabled = value;
@@ -341,6 +382,7 @@ class ScriptProvider extends ChangeNotifier {
   // Insert script at specific index
   void insertScript(int index, Script script) {
     if (_currentTab != null &&
+        !_currentTab!.isExecutingScript &&
         index >= 0 &&
         index <= _currentTab!.scripts.length) {
       _currentTab!.scripts.insert(index, script);
@@ -351,6 +393,17 @@ class ScriptProvider extends ChangeNotifier {
     }
   }
 
+  static dynamic _deepCopyValue(dynamic value) {
+    if (value is Map) {
+      return value.map<String, dynamic>(
+          (k, v) => MapEntry(k.toString(), _deepCopyValue(v)));
+    }
+    if (value is List) {
+      return value.map(_deepCopyValue).toList();
+    }
+    return value;
+  }
+
   // Duplicate (copy) a script
   Script? duplicateScript(int index) {
     if (_currentTab != null &&
@@ -359,8 +412,10 @@ class ScriptProvider extends ChangeNotifier {
       final original = _currentTab!.scripts[index];
       return Script(
         type: original.type,
-        params: Map<String, dynamic>.from(original.params),
+        params: Map<String, dynamic>.from(
+            _deepCopyValue(original.params) as Map<String, dynamic>),
         isEnabled: original.isEnabled,
+        targetScriptPath: original.targetScriptPath,
       );
     }
     return null;
@@ -426,7 +481,7 @@ class ScriptProvider extends ChangeNotifier {
     }
 
     if (actionDescription.isNotEmpty) {
-      _lastRecordedActionController.add(actionDescription);
+      _emitRecordedAction(actionDescription);
     }
   }
 
@@ -497,7 +552,7 @@ class ScriptProvider extends ChangeNotifier {
         } else {
           hint = '';
         }
-        _lastRecordedActionController.add('点击文字: $text$hint');
+        _emitRecordedAction('点击文字: $text$hint');
         break;
 
       case '点击提交按钮':
@@ -505,6 +560,27 @@ class ScriptProvider extends ChangeNotifier {
           final data = json.decode(content) as Map<String, dynamic>;
           final buttonText = data['按钮文本'] as String? ?? '提交';
           final formData = data['表单数据'];
+          final hasFormData = formData is Map && formData.isNotEmpty;
+
+          if (!hasFormData) {
+            // 空表单提交按钮：若刚刚已录制过同名“点击文字”，保留即可，不再覆盖成无效空“输入框提交”
+            final alreadyClicked = _currentTab != null &&
+                _currentTab!.scripts.isNotEmpty &&
+                _lastRecordTime != null &&
+                DateTime.now().difference(_lastRecordTime!) <
+                    const Duration(milliseconds: 1200) &&
+                _currentTab!.scripts.last.type == '点击文字' &&
+                _currentTab!.scripts.last.params['点击文本'] == buttonText;
+            if (!alreadyClicked) {
+              addScript(Script(
+                type: '点击文字',
+                params: {'点击文本': buttonText, '完全匹配': true},
+                isEnabled: true,
+              ));
+              _emitRecordedAction('点击文字: $buttonText');
+            }
+            break;
+          }
 
           // 去重保护：仅当同一次点击在 1.2 秒内先触发了同名“点击文字”紧接着触发表单提交时，自动合并为“输入框提交”
           if (_currentTab != null &&
@@ -523,11 +599,11 @@ class ScriptProvider extends ChangeNotifier {
             type: '输入框提交',
             params: {
               '提交按钮文字': buttonText,
-              '表单数据': formData ?? {},
+              '表单数据': formData,
             },
             isEnabled: true,
           ));
-          _lastRecordedActionController.add('输入框提交: $buttonText');
+          _emitRecordedAction('输入框提交: $buttonText');
         } catch (e) {
           debugPrint('Parse submit button data error: $e');
         }
@@ -541,7 +617,7 @@ class ScriptProvider extends ChangeNotifier {
           },
           isEnabled: true,
         ));
-        _lastRecordedActionController.add('点击图片: $content');
+        _emitRecordedAction('点击图片: $content');
         break;
 
       case '点击选择器':
@@ -573,13 +649,14 @@ return false;
           },
           isEnabled: true,
         ));
-        _lastRecordedActionController.add('点击元素: $description');
+        _emitRecordedAction('点击元素: $description');
         break;
     }
   }
 
   void updateScript(int index, Script script) {
     if (_currentTab != null &&
+        !_currentTab!.isExecutingScript &&
         index >= 0 &&
         index < _currentTab!.scripts.length) {
       _currentTab!.scripts[index] = script;
@@ -602,16 +679,16 @@ return false;
 
     // 锁定到目标标签页及其独立运行上下文，避免切换或并发标签页互相污染
     final executingController = executingTab.controller ?? controller;
-    final int tabExecutionDelay = executingTab.hasCustomExecutionConfig
+    final int initialDelay = executingTab.hasCustomExecutionConfig
         ? executingTab.executionDelay
         : _executionDelay;
-    final String tabDelayUnitLabel = executingTab.hasCustomExecutionConfig
+    final String initialUnitLabel = executingTab.hasCustomExecutionConfig
         ? executingTab.delayTimeUnit
         : _delayTimeUnit.label;
-    int tabOriginalLoopCount = executingTab.hasCustomExecutionConfig
+    final int initialLoopCount = executingTab.hasCustomExecutionConfig
         ? executingTab.originalLoopCount
         : _originalLoopCount;
-    final String tabExecutionMode = executingTab.hasCustomExecutionConfig
+    final String initialMode = executingTab.hasCustomExecutionConfig
         ? executingTab.executionMode
         : _executionMode;
     final String tabTitle =
@@ -619,19 +696,21 @@ return false;
             ? executingTab.customName!
             : 'Auok浏览器窗口${tabIndex + 1}';
 
-    // 初始化当前标签页的独立执行状态与变量表
+    final int runId = ++executingTab.executionRunId;
+
+    // 初始化当前标签页的独立执行状态与变量表（后续循环统一以 executingTab 为唯一数据源）
     executingTab.isExecutingScript = true;
     executingTab.isPaused = false;
     executingTab.currentScriptIndex = 0;
     executingTab.successCount = 0;
     executingTab.failureCount = 0;
-    executingTab.originalLoopCount = tabOriginalLoopCount;
-    executingTab.remainingLoopCount = tabOriginalLoopCount;
-    executingTab.executionMode = tabExecutionMode;
+    executingTab.originalLoopCount = initialLoopCount;
+    executingTab.remainingLoopCount = initialLoopCount;
+    executingTab.executionMode = initialMode;
     executingTab.currentLoopIndex = 1;
     executingTab.completedLoopCount = 0;
-    executingTab.executionDelay = tabExecutionDelay;
-    executingTab.delayTimeUnit = tabDelayUnitLabel;
+    executingTab.executionDelay = initialDelay;
+    executingTab.delayTimeUnit = initialUnitLabel;
     executingTab.variables.clear();
 
     for (var script in executingTab.scripts) {
@@ -641,7 +720,7 @@ return false;
       script.runtimeTargetTimeSource = null;
     }
     _activeExecutionCount++;
-    notifyListeners();
+    _safeNotifyListeners();
 
     // 自动化执行期间自动保持屏幕常亮与 CPU 保活
     try {
@@ -651,23 +730,29 @@ return false;
     // Loop execution: 0 means infinite loop, otherwise loop the specified times
     int startScriptIndex = 0;
 
+    bool isRunActive() =>
+        !_isDisposed &&
+        executingTab.isExecutingScript &&
+        executingTab.executionRunId == runId;
+
     try {
-      while (executingTab.isExecutingScript) {
+      while (isRunActive()) {
         // Inner loop for current script set
-        while (executingTab.isExecutingScript &&
-            (tabOriginalLoopCount == 0 || executingTab.remainingLoopCount > 0)) {
+        while (isRunActive() &&
+            (executingTab.originalLoopCount == 0 ||
+                executingTab.remainingLoopCount > 0)) {
           bool executedActionInPass = false;
           bool executedActionSinceLastJump = false;
           for (var i = startScriptIndex;
               i < executingTab.scripts.length;
               i++) {
-            if (!executingTab.isExecutingScript) break;
+            if (!isRunActive()) break;
 
             // 仅响应当前执行标签页自身的暂停状态，避免波及其他标签页
-            while (executingTab.isPaused && executingTab.isExecutingScript) {
+            while (executingTab.isPaused && isRunActive()) {
               await Future.delayed(const Duration(milliseconds: 100));
             }
-            if (!executingTab.isExecutingScript) break;
+            if (!isRunActive()) break;
 
             executingTab.currentScriptIndex = i;
             if (executingTab == _currentTab) {
@@ -676,12 +761,14 @@ return false;
 
             final script = executingTab.scripts[i];
             if (script.isEnabled) {
+              final stepController = executingTab.controller ?? executingController;
               await _executor.execute(
-                executingController,
+                stepController,
                 script,
-                executionDelay: tabExecutionDelay,
-                fastMode: tabExecutionMode == '极速',
+                executionDelay: executingTab.executionDelay,
+                fastMode: executingTab.executionMode == '极速',
                 variables: executingTab.variables,
+                isCancelled: () => !isRunActive(),
                 getTabLoadState: () => (
                   isLoading: executingTab.isLoading,
                   startEpoch: executingTab.loadStartEpoch,
@@ -698,6 +785,7 @@ return false;
                   }
                 },
                 onStatusChanged: (status, message, progress) async {
+                  if (!isRunActive()) return;
                   script.status = status;
                   script.statusMessage = message;
                   script.progress = progress;
@@ -734,11 +822,29 @@ return false;
                     _showNotification(tabTitle, message ?? '');
                   }
 
-                  notifyListeners();
+                  _safeNotifyListeners();
                 },
-                waitForPageLoad: _waitForPageLoadCallback,
+                waitForPageLoad: _waitForPageLoadCallback == null
+                    ? null
+                    : ({
+                        preNavToken,
+                        preUrl,
+                        preLoadStartEpoch,
+                        preLoadStopEpoch,
+                        probeWindowMs = 80,
+                      }) =>
+                          _waitForPageLoadCallback!(
+                            targetTab: executingTab,
+                            preNavToken: preNavToken,
+                            preUrl: preUrl,
+                            preLoadStartEpoch: preLoadStartEpoch,
+                            preLoadStopEpoch: preLoadStopEpoch,
+                            probeWindowMs: probeWindowMs,
+                          ),
                 scripts: executingTab.scripts,
               );
+
+              if (!isRunActive()) break;
 
               // Handle Script Replacement
               if (script.status == ScriptStatus.replaced &&
@@ -748,13 +854,28 @@ return false;
                   final file = File(newPath);
                   if (await file.exists()) {
                     final content = await file.readAsString();
-                    final jsonList = jsonDecode(content) as List;
-                    final newScripts =
-                        jsonList.map((e) => Script.fromUserMap(e)).toList();
+                    final parsed = parseScriptPackage(content);
 
-                    executingTab.scripts = newScripts;
+                    executingTab.scripts = parsed.scripts;
+                    executingTab.scriptFilePath = newPath;
+                    if (parsed.hasConfig) {
+                      if (parsed.delayMs != null) {
+                        executingTab.executionDelay = parsed.delayMs!;
+                      }
+                      if (parsed.delayUnitLabel != null) {
+                        executingTab.delayTimeUnit = parsed.delayUnitLabel!;
+                      }
+                      if (parsed.loopCount != null) {
+                        executingTab.originalLoopCount = parsed.loopCount!;
+                        executingTab.remainingLoopCount = parsed.loopCount!;
+                      }
+                      if (parsed.mode != null) {
+                        executingTab.executionMode = parsed.mode!;
+                      }
+                      executingTab.hasCustomExecutionConfig = true;
+                    }
                     i = -1; // Restart loop from beginning of new list
-                    notifyListeners();
+                    _safeNotifyListeners();
                   } else {
                     debugPrint('Replacement script file not found: $newPath');
                   }
@@ -770,43 +891,43 @@ return false;
                   final file = File(newPath);
                   if (await file.exists()) {
                     final content = await file.readAsString();
-                    final jsonList = jsonDecode(content) as List;
-                    final newScripts =
-                        jsonList.map((e) => Script.fromUserMap(e)).toList();
+                    final parsed = parseScriptPackage(content);
 
-                    // Push current state to stack
+                    // Push current state to stack (含完整运行参数，退栈时准确恢复)
                     executingTab.executionStack.add(ExecutionState(
                       scripts: List.from(executingTab.scripts),
                       currentScriptIndex: i,
                       remainingLoopCount: executingTab.remainingLoopCount,
+                      originalLoopCount: executingTab.originalLoopCount,
+                      executionDelay: executingTab.executionDelay,
+                      delayTimeUnit: executingTab.delayTimeUnit,
+                      executionMode: executingTab.executionMode,
+                      hasCustomExecutionConfig:
+                          executingTab.hasCustomExecutionConfig,
                       currentLoopIndex: executingTab.currentLoopIndex,
                       completedLoopCount: executingTab.completedLoopCount,
                       scriptFilePath: executingTab.scriptFilePath,
                     ));
 
                     // Switch to new scripts
-                    executingTab.scripts = newScripts;
+                    executingTab.scripts = parsed.scripts;
                     executingTab.scriptFilePath = newPath;
 
-                    // Reset counters for new script set
-                    int newLoopCount = 1;
-                    try {
-                      final globalSettingScript = newScripts.firstWhere(
-                        (s) => s.type == '全局设置',
-                        orElse: () => Script(type: 'temp', params: {}),
-                      );
-                      if (globalSettingScript.type == '全局设置') {
-                        newLoopCount =
-                            globalSettingScript.params['循环次数'] as int? ?? 1;
-                      }
-                    } catch (e) {
-                      debugPrint('Error parsing global settings: $e');
+                    final subLoopCount = parsed.loopCount ?? 1;
+                    executingTab.originalLoopCount = subLoopCount;
+                    executingTab.remainingLoopCount = subLoopCount;
+                    if (parsed.delayMs != null) {
+                      executingTab.executionDelay = parsed.delayMs!;
+                    }
+                    if (parsed.delayUnitLabel != null) {
+                      executingTab.delayTimeUnit = parsed.delayUnitLabel!;
+                    }
+                    if (parsed.mode != null) {
+                      executingTab.executionMode = parsed.mode!;
                     }
 
-                    executingTab.remainingLoopCount = newLoopCount;
-
                     i = -1; // Restart loop from beginning of new list
-                    notifyListeners();
+                    _safeNotifyListeners();
                   } else {
                     debugPrint('Subroutine script file not found: $newPath');
                   }
@@ -848,30 +969,45 @@ return false;
           startScriptIndex = 0;
 
           // 一轮完整循环正常执行结束（未中途停止）后再累加完整循环计数并刷新界面
-          if (executingTab.isExecutingScript) {
+          if (isRunActive()) {
             executingTab.completedLoopCount++;
             executingTab.currentLoopIndex++;
-            if (tabOriginalLoopCount > 0) {
+            if (executingTab.originalLoopCount > 0) {
               executingTab.remainingLoopCount--;
             }
-            notifyListeners();
+            _safeNotifyListeners();
           }
 
           // 若整轮扫描没有任何步骤命中操作（全跳过）且即将进入下一轮循环，微让步 30ms 避免空转打满 CPU
-          if (executingTab.isExecutingScript &&
+          if (isRunActive() &&
               !executedActionInPass &&
-              (tabOriginalLoopCount == 0 ||
+              (executingTab.originalLoopCount == 0 ||
                   executingTab.remainingLoopCount > 0)) {
             await Future.delayed(const Duration(milliseconds: 30));
           }
         }
 
         // Current script set finished. Check stack.
-        if (executingTab.isExecutingScript &&
-            executingTab.executionStack.isNotEmpty) {
+        if (isRunActive() && executingTab.executionStack.isNotEmpty) {
           final state = executingTab.executionStack.removeLast();
           executingTab.scripts = state.scripts;
           executingTab.remainingLoopCount = state.remainingLoopCount;
+          if (state.originalLoopCount != null) {
+            executingTab.originalLoopCount = state.originalLoopCount!;
+          }
+          if (state.executionDelay != null) {
+            executingTab.executionDelay = state.executionDelay!;
+          }
+          if (state.delayTimeUnit != null) {
+            executingTab.delayTimeUnit = state.delayTimeUnit!;
+          }
+          if (state.executionMode != null) {
+            executingTab.executionMode = state.executionMode!;
+          }
+          if (state.hasCustomExecutionConfig != null) {
+            executingTab.hasCustomExecutionConfig =
+                state.hasCustomExecutionConfig!;
+          }
           if (state.currentLoopIndex != null) {
             executingTab.currentLoopIndex = state.currentLoopIndex!;
           }
@@ -883,17 +1019,19 @@ return false;
           // Resume from next script
           startScriptIndex = state.currentScriptIndex + 1;
 
-          notifyListeners();
+          _safeNotifyListeners();
         } else {
           break; // Really finished
         }
       }
     } finally {
-      // 清理当前标签页的执行态；仅当所有并发标签页都停止后才释放屏幕常亮
-      executingTab.isExecutingScript = false;
-      executingTab.isPaused = false;
-      executingTab.currentScriptIndex = 0;
-      executingTab.executionStack.clear();
+      // 仅清理仍属于本次 runId 的标签页执行态，防止快速停止后重启的新任务被误清
+      if (executingTab.executionRunId == runId) {
+        executingTab.isExecutingScript = false;
+        executingTab.isPaused = false;
+        executingTab.currentScriptIndex = 0;
+        executingTab.executionStack.clear();
+      }
 
       if (_activeExecutionCount > 0) {
         _activeExecutionCount--;
@@ -905,7 +1043,7 @@ return false;
           await WakelockPlus.disable();
         } catch (_) {}
       }
-      notifyListeners();
+      _safeNotifyListeners();
     }
   }
 
@@ -1005,92 +1143,124 @@ return false;
     }
   }
 
+  /// 统一解析 JSON 脚本包并剥离「全局设置」头，避免各导入/替换/子程序路径行为不一致
+  ({
+    List<Script> scripts,
+    bool hasConfig,
+    int? delayMs,
+    TimeUnit? delayUnit,
+    String? delayUnitLabel,
+    int? loopCount,
+    String? mode,
+  }) parseScriptPackage(String content) {
+    final List<dynamic> jsonList = json.decode(content);
+    final List<Script> parsedScripts = [];
+    bool hasConfig = false;
+    int? delayMs;
+    TimeUnit? delayUnit;
+    String? delayUnitLabel;
+    int? loopCount;
+    String? mode;
+
+    for (var item in jsonList) {
+      if (item is! Map<String, dynamic>) continue;
+      final type = item['脚本类型'];
+      if (type == '全局设置') {
+        hasConfig = true;
+        final delay = (item['执行延迟'] as num?)?.toInt() ?? 1000;
+        final unitLabel = item['时间单位'] as String?;
+        final parsedUnit = _parseTimeUnit(unitLabel);
+        delayUnit = parsedUnit;
+        delayUnitLabel = parsedUnit.label;
+        delayMs = delay * parsedUnit.multiplier;
+        if (item.containsKey('循环次数')) {
+          loopCount = (item['循环次数'] as num?)?.toInt() ?? 1;
+        }
+        if (item.containsKey('模式')) {
+          mode = item['模式'] == '稳定' ? '稳定' : '极速';
+        }
+      } else {
+        try {
+          parsedScripts.add(Script.fromUserMap(item));
+        } catch (e) {
+          debugPrint('Parse script item error: $e');
+        }
+      }
+    }
+
+    return (
+      scripts: parsedScripts,
+      hasConfig: hasConfig,
+      delayMs: delayMs,
+      delayUnit: delayUnit,
+      delayUnitLabel: delayUnitLabel,
+      loopCount: loopCount,
+      mode: mode,
+    );
+  }
+
   /// 将脚本内容批量导入到指定的标签页（运行参数仅作用于目标标签页，不污染全局/其他标签页）
   void importScriptToTab(String content, BrowserTab tab, [String? filePath]) {
+    if (tab.isExecutingScript) return;
     try {
-      final List<dynamic> jsonList = json.decode(content);
-      tab.scripts.clear();
+      final parsed = parseScriptPackage(content);
+      tab.scripts
+        ..clear()
+        ..addAll(parsed.scripts);
       if (filePath != null) {
         tab.scriptFilePath = filePath;
       }
 
-      for (var item in jsonList) {
-        if (item is! Map<String, dynamic>) continue;
-
-        final type = item['脚本类型'];
-        if (type == '全局设置') {
-          final delay = item['执行延迟'] as int? ?? 1000;
-          final unitLabel = item['时间单位'] as String?;
-          final parsedUnit = _parseTimeUnit(unitLabel);
-          tab.delayTimeUnit = parsedUnit.label;
-          tab.executionDelay = delay * parsedUnit.multiplier;
-          if (item.containsKey('循环次数')) {
-            tab.originalLoopCount = item['循环次数'] as int? ?? 1;
-            tab.remainingLoopCount = tab.originalLoopCount;
-          }
-          if (item.containsKey('模式')) {
-            tab.executionMode = item['模式'] == '稳定' ? '稳定' : '极速';
-          }
-          tab.hasCustomExecutionConfig = true;
-        } else {
-          try {
-            tab.scripts.add(Script.fromUserMap(item));
-          } catch (e) {
-            debugPrint('Parse script item error: $e');
-          }
+      if (parsed.hasConfig) {
+        if (parsed.delayMs != null) tab.executionDelay = parsed.delayMs!;
+        if (parsed.delayUnitLabel != null) {
+          tab.delayTimeUnit = parsed.delayUnitLabel!;
         }
+        if (parsed.loopCount != null) {
+          tab.originalLoopCount = parsed.loopCount!;
+          tab.remainingLoopCount = parsed.loopCount!;
+        }
+        if (parsed.mode != null) tab.executionMode = parsed.mode!;
+        tab.hasCustomExecutionConfig = true;
       }
-      notifyListeners();
+      _safeNotifyListeners();
     } catch (e) {
       debugPrint('Import script to tab error: $e');
     }
   }
 
   void importScript(String content) {
-    if (_currentTab == null) return;
+    if (_currentTab == null || _currentTab!.isExecutingScript) return;
 
     try {
-      final List<dynamic> jsonList = json.decode(content);
-      _currentTab!.scripts.clear();
+      final parsed = parseScriptPackage(content);
+      _currentTab!.scripts
+        ..clear()
+        ..addAll(parsed.scripts);
 
-      for (var item in jsonList) {
-        if (item is! Map<String, dynamic>) continue;
-
-        final type = item['脚本类型'];
-        if (type == '全局设置') {
-          final delay = item['执行延迟'] as int? ?? 1000;
-          final unitLabel = item['时间单位'] as String?;
-          if (unitLabel != null) {
-            _delayTimeUnit = _parseTimeUnit(unitLabel);
-            _executionDelay = delay * _delayTimeUnit.multiplier;
-          } else {
-            _delayTimeUnit = TimeUnit.milliseconds;
-            _executionDelay = delay;
-          }
-          _currentTab!.delayTimeUnit = _delayTimeUnit.label;
-          _currentTab!.executionDelay = _executionDelay;
-
-          if (item.containsKey('循环次数')) {
-            _originalLoopCount = item['循环次数'] as int? ?? 1;
-            _remainingLoopCount = _originalLoopCount;
-            _currentTab!.originalLoopCount = _originalLoopCount;
-            _currentTab!.remainingLoopCount = _originalLoopCount;
-          }
-          if (item.containsKey('模式')) {
-            _executionMode = item['模式'] == '稳定' ? '稳定' : '极速';
-            _currentTab!.executionMode = _executionMode;
-          }
-          _currentTab!.hasCustomExecutionConfig = true;
-        } else {
-          try {
-            _currentTab!.scripts.add(Script.fromUserMap(item));
-          } catch (e) {
-            debugPrint('Parse script item error: $e');
-          }
+      if (parsed.hasConfig) {
+        if (parsed.delayUnit != null) _delayTimeUnit = parsed.delayUnit!;
+        if (parsed.delayMs != null) _executionDelay = parsed.delayMs!;
+        if (parsed.delayUnitLabel != null) {
+          _currentTab!.delayTimeUnit = parsed.delayUnitLabel!;
         }
+        if (parsed.delayMs != null) {
+          _currentTab!.executionDelay = parsed.delayMs!;
+        }
+        if (parsed.loopCount != null) {
+          _originalLoopCount = parsed.loopCount!;
+          _remainingLoopCount = parsed.loopCount!;
+          _currentTab!.originalLoopCount = parsed.loopCount!;
+          _currentTab!.remainingLoopCount = parsed.loopCount!;
+        }
+        if (parsed.mode != null) {
+          _executionMode = parsed.mode!;
+          _currentTab!.executionMode = parsed.mode!;
+        }
+        _currentTab!.hasCustomExecutionConfig = true;
       }
       _saveScripts();
-      notifyListeners();
+      _safeNotifyListeners();
     } catch (e) {
       debugPrint('Import script error: $e');
       // Fallback to old line-by-line format if JSON decode fails
@@ -1100,8 +1270,14 @@ return false;
 
   @override
   void dispose() {
+    _isDisposed = true;
+    if (_currentTab != null && _currentTab!.isExecutingScript) {
+      _currentTab!.isExecutingScript = false;
+      _currentTab!.isPaused = false;
+    }
     _executionNotifyTimer?.cancel();
     _executionNotifyTimer = null;
+    _recordedTabs.clear();
     _lastRecordedActionController.close();
     super.dispose();
   }
@@ -1715,7 +1891,7 @@ return false;
               path.unshift(selector);
               break;
             } else if (current.className && typeof current.className === 'string') {
-              let classes = current.className.trim().split(new RegExp('\\\\s+')).filter(c => c && !c.includes(':') && !c.startsWith('ng-'));
+              let classes = current.className.trim().split(new RegExp('\\s+')).filter(c => c && !c.includes(':') && !c.startsWith('ng-'));
               if (classes.length > 0) {
                 selector += '.' + classes.slice(0, 2).join('.');
               }

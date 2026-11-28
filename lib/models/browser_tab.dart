@@ -41,6 +41,8 @@ class BrowserTab {
 
   bool hasCustomExecutionConfig = false; // 是否包含标签页独立的运行参数配置
 
+  int executionRunId = 0; // 当前执行会话令牌（防止停启竞态下旧任务误清状态）
+
   final Map<String, String> variables = {}; // 当前标签页独立的跨步骤动态变量字典
 
   List<Script> scripts = []; // 添加每个标签页自己的脚本列表
@@ -299,6 +301,16 @@ class ExecutionState {
 
   final int remainingLoopCount;
 
+  final int? originalLoopCount;
+
+  final int? executionDelay;
+
+  final String? delayTimeUnit;
+
+  final String? executionMode;
+
+  final bool? hasCustomExecutionConfig;
+
   final int? currentLoopIndex;
 
   final int? completedLoopCount;
@@ -309,6 +321,11 @@ class ExecutionState {
     required this.scripts,
     required this.currentScriptIndex,
     required this.remainingLoopCount,
+    this.originalLoopCount,
+    this.executionDelay,
+    this.delayTimeUnit,
+    this.executionMode,
+    this.hasCustomExecutionConfig,
     this.currentLoopIndex,
     this.completedLoopCount,
     this.scriptFilePath,

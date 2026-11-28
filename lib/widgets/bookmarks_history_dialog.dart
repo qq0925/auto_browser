@@ -390,12 +390,12 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
     );
   }
 
-  void _showActionsMenu(BuildContext context) {
+  void _showActionsMenu(BuildContext parentContext) {
     final isBookmarks = _tabController.index == 0;
     showModalBottomSheet(
-      context: context,
+      context: parentContext,
       backgroundColor: Colors.transparent,
-      builder: (context) => Container(
+      builder: (sheetContext) => Container(
         margin: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: const Color(0xFF333333),
@@ -407,16 +407,16 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
             children: [
               if (isBookmarks) ...[
                 _buildActionItem(Icons.add, '增加书签', () {
-                  Navigator.pop(context);
-                  _showAddBookmarkDialog(context);
+                  Navigator.pop(sheetContext);
+                  _showAddBookmarkDialog(parentContext);
                 }),
                 const Divider(color: Colors.grey, height: 1),
                 _buildActionItem(Icons.sort, '排序', () {
-                  Navigator.pop(context);
+                  Navigator.pop(sheetContext);
                   showModalBottomSheet(
-                    context: context,
+                    context: parentContext,
                     backgroundColor: Colors.transparent,
-                    builder: (context) => Container(
+                    builder: (sortSheetContext) => Container(
                       margin: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
                         color: const Color(0xFF333333),
@@ -427,28 +427,28 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             _buildActionItem(null, '按地址排序', () {
-                              context
+                              parentContext
                                   .read<BrowserProvider>()
                                   .sortBookmarks('url');
-                              Navigator.pop(context);
+                              Navigator.pop(sortSheetContext);
                             }),
                             const Divider(color: Colors.grey, height: 1),
                             _buildActionItem(null, '按名称排序', () {
-                              context
+                              parentContext
                                   .read<BrowserProvider>()
                                   .sortBookmarks('name');
-                              Navigator.pop(context);
+                              Navigator.pop(sortSheetContext);
                             }),
                             const Divider(color: Colors.grey, height: 1),
                             _buildActionItem(null, '按时间排序', () {
-                              context
+                              parentContext
                                   .read<BrowserProvider>()
                                   .sortBookmarks('time');
-                              Navigator.pop(context);
+                              Navigator.pop(sortSheetContext);
                             }),
                             const Divider(color: Colors.grey, height: 1),
                             _buildActionItem(null, '取消', () {
-                              Navigator.pop(context);
+                              Navigator.pop(sortSheetContext);
                             }),
                           ],
                         ),
@@ -459,8 +459,8 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
                 const Divider(color: Colors.grey, height: 1),
               ],
               _buildActionItem(Icons.delete_outline, '清空', () {
-                Navigator.pop(context);
-                _showClearDialog(context);
+                Navigator.pop(sheetContext);
+                _showClearDialog(parentContext);
               }),
             ],
           ),
@@ -472,73 +472,22 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
   /// 弹出编辑书签对话框（支持修改书签名称和地址）
   void _showEditBookmarkDialog(
       BuildContext context, BrowserProvider provider, Bookmark bookmark) {
-    final titleController = TextEditingController(text: bookmark.title);
-    final urlController = TextEditingController(text: bookmark.url);
-
+    final messenger = ScaffoldMessenger.of(context);
     showDialog(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: const Color(0xFF333333),
-        title: const Row(
-          children: [
-            Icon(Icons.edit, color: Colors.amberAccent),
-            SizedBox(width: 8),
-            Text('编辑书签', style: TextStyle(color: Colors.white)),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: titleController,
-              style: const TextStyle(color: Colors.white),
-              decoration: const InputDecoration(
-                labelText: '名称:',
-                labelStyle: TextStyle(color: Colors.grey),
-                enabledBorder: UnderlineInputBorder(
-                    borderSide: BorderSide(color: Colors.grey)),
-                focusedBorder: UnderlineInputBorder(
-                    borderSide: BorderSide(color: Colors.white)),
-              ),
+      builder: (_) => _BookmarkFormDialog(
+        isEdit: true,
+        initialTitle: bookmark.title,
+        initialUrl: bookmark.url,
+        onConfirm: (newTitle, newUrl) {
+          provider.updateBookmark(bookmark, newTitle, newUrl);
+          messenger.showSnackBar(
+            const SnackBar(
+              content: Text('书签已更新'),
+              duration: Duration(seconds: 1),
             ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: urlController,
-              style: const TextStyle(color: Colors.white),
-              decoration: const InputDecoration(
-                labelText: '地址:',
-                labelStyle: TextStyle(color: Colors.grey),
-                enabledBorder: UnderlineInputBorder(
-                    borderSide: BorderSide(color: Colors.grey)),
-                focusedBorder: UnderlineInputBorder(
-                    borderSide: BorderSide(color: Colors.white)),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('取消', style: TextStyle(color: Colors.white70)),
-          ),
-          TextButton(
-            onPressed: () {
-              final newTitle = titleController.text.trim();
-              final newUrl = urlController.text.trim();
-              if (newTitle.isNotEmpty && newUrl.isNotEmpty) {
-                provider.updateBookmark(bookmark, newTitle, newUrl);
-                Navigator.pop(dialogContext);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('书签已更新'),
-                    duration: Duration(seconds: 1),
-                  ),
-                );
-              }
-            },
-            child: const Text('保存', style: TextStyle(color: Colors.amberAccent)),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -553,66 +502,15 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
       initialUrl = 'about:blank';
     }
 
-    final titleController = TextEditingController(text: initialTitle);
-    final urlController = TextEditingController(text: initialUrl);
-
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF333333),
-        title: const Row(
-          children: [
-            Icon(Icons.star, color: Colors.white),
-            SizedBox(width: 8),
-            Text('增加书签', style: TextStyle(color: Colors.white)),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: titleController,
-              style: const TextStyle(color: Colors.white),
-              decoration: const InputDecoration(
-                labelText: '名称:',
-                labelStyle: TextStyle(color: Colors.grey),
-                enabledBorder: UnderlineInputBorder(
-                    borderSide: BorderSide(color: Colors.grey)),
-                focusedBorder: UnderlineInputBorder(
-                    borderSide: BorderSide(color: Colors.white)),
-              ),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: urlController,
-              style: const TextStyle(color: Colors.white),
-              decoration: const InputDecoration(
-                labelText: '地址:',
-                labelStyle: TextStyle(color: Colors.grey),
-                enabledBorder: UnderlineInputBorder(
-                    borderSide: BorderSide(color: Colors.grey)),
-                focusedBorder: UnderlineInputBorder(
-                    borderSide: BorderSide(color: Colors.white)),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消', style: TextStyle(color: Colors.white)),
-          ),
-          TextButton(
-            onPressed: () {
-              if (titleController.text.isNotEmpty &&
-                  urlController.text.isNotEmpty) {
-                provider.addBookmark(urlController.text, titleController.text);
-              }
-              Navigator.pop(context);
-            },
-            child: const Text('确定', style: TextStyle(color: Colors.white)),
-          ),
-        ],
+      builder: (_) => _BookmarkFormDialog(
+        isEdit: false,
+        initialTitle: initialTitle,
+        initialUrl: initialUrl,
+        onConfirm: (title, url) {
+          provider.addBookmark(url, title);
+        },
       ),
     );
   }
@@ -627,6 +525,120 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
       ),
       onTap: onTap,
       dense: true,
+    );
+  }
+}
+
+/// 书签新增/编辑表单弹窗（内部托管并安全释放 TextEditingController）
+class _BookmarkFormDialog extends StatefulWidget {
+  final bool isEdit;
+  final String initialTitle;
+  final String initialUrl;
+  final void Function(String title, String url) onConfirm;
+
+  const _BookmarkFormDialog({
+    required this.isEdit,
+    required this.initialTitle,
+    required this.initialUrl,
+    required this.onConfirm,
+  });
+
+  @override
+  State<_BookmarkFormDialog> createState() => _BookmarkFormDialogState();
+}
+
+class _BookmarkFormDialogState extends State<_BookmarkFormDialog> {
+  late final TextEditingController _titleController;
+  late final TextEditingController _urlController;
+
+  @override
+  void initState() {
+    super.initState();
+    _titleController = TextEditingController(text: widget.initialTitle);
+    _urlController = TextEditingController(text: widget.initialUrl);
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _urlController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: const Color(0xFF333333),
+      title: Row(
+        children: [
+          Icon(
+            widget.isEdit ? Icons.edit : Icons.star,
+            color: widget.isEdit ? Colors.amberAccent : Colors.white,
+          ),
+          const SizedBox(width: 8),
+          Text(
+            widget.isEdit ? '编辑书签' : '增加书签',
+            style: const TextStyle(color: Colors.white),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _titleController,
+            style: const TextStyle(color: Colors.white),
+            decoration: const InputDecoration(
+              labelText: '名称:',
+              labelStyle: TextStyle(color: Colors.grey),
+              enabledBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: Colors.grey)),
+              focusedBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: Colors.white)),
+            ),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _urlController,
+            style: const TextStyle(color: Colors.white),
+            decoration: const InputDecoration(
+              labelText: '地址:',
+              labelStyle: TextStyle(color: Colors.grey),
+              enabledBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: Colors.grey)),
+              focusedBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: Colors.white)),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(
+            '取消',
+            style: TextStyle(
+                color: widget.isEdit ? Colors.white70 : Colors.white),
+          ),
+        ),
+        TextButton(
+          onPressed: () {
+            final newTitle = _titleController.text.trim();
+            final newUrl = _urlController.text.trim();
+            if (newTitle.isNotEmpty && newUrl.isNotEmpty) {
+              widget.onConfirm(newTitle, newUrl);
+              Navigator.pop(context);
+            } else if (!widget.isEdit) {
+              Navigator.pop(context);
+            }
+          },
+          child: Text(
+            widget.isEdit ? '保存' : '确定',
+            style: TextStyle(
+                color: widget.isEdit ? Colors.amberAccent : Colors.white),
+          ),
+        ),
+      ],
     );
   }
 }

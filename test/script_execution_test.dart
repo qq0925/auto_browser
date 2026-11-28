@@ -118,7 +118,7 @@ void main() {
       expect(js.contains('leafMatched'), true);
     });
 
-    test('点击文字 JS 包含白鹭引擎 (Egret) Canvas 穿透探针与虚拟点击', () {
+    test('点击文字 JS 包含白鹭引擎 (Egret) 按需回退探针与虚拟点击', () {
       final params = {
         '点击文本': '商城',
         '完全匹配': false,
@@ -127,16 +127,16 @@ void main() {
 
       final js = executor.buildClickScriptLogic(params);
 
-      // 验证包含白鹭引擎 Canvas 穿透探针
-      expect(js.contains('_auokFindEgretStage'), true);
+      // 验证点击脚本文案包含白鹭引擎按需懒注入回退钩子（避免每步重复捆绑大体积探针）
+      expect(js.contains('_tryEgretFallback'), true);
       expect(js.contains('_auokGetEgretContext'), true);
       expect(js.contains('_auokScanEgretNodes'), true);
-      expect(js.contains('_auokTriggerEgretClick'), true);
-      expect(js.contains('_tryEgretFallback'), true);
-      expect(js.contains('window.clickVirtual'), true);
-      expect(js.contains('window.scanEgretElements'), true);
-      expect(js.contains('stage.stageWidth'), true);
-      expect(js.contains('curr.parent'), true);
+      expect(js.contains('need_egret'), true);
+      expect(ScriptExecutor.egretDetectJs.contains('egret-player'), true);
+      // 验证全局白鹭探针包含 Canvas 穿透与虚拟点击逻辑
+      expect(ScriptExecutor.egretCanvasProbeJs.contains('_auokFindEgretStage'), true);
+      expect(ScriptExecutor.egretCanvasProbeJs.contains('stage.stageWidth'), true);
+      expect(ScriptExecutor.egretCanvasProbeJs.contains('curr.parent'), true);
     });
 
     test('全局暴露白鹭探针供 WebView 初始化注入', () {

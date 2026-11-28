@@ -224,8 +224,8 @@
   <div class="container">
     <header>
       <h1>Auok 脚本引擎基准测试套件</h1>
-      <p>用于全面检验脚本录制与回放执行的完全匹配、多重筛选索引、表单输入、数值对比与事件仿真能力</p>
-      <span class="badge">引擎版本: v1.1.15+23 兼容基准</span>
+      <p>用于全面检验脚本录制与回放执行的完全匹配、多重筛选索引、表单输入、数值对比、无图模式与事件仿真能力</p>
+      <span class="badge">引擎版本: v1.1.23+31 兼容基准</span>
     </header>
 
     <div class="grid">
@@ -331,7 +331,7 @@
       <div class="card">
         <div class="card-title">④ 条件判断与数值对比测试</div>
         <div class="card-desc">
-          测试“逻辑脚本-数值对比”或“数值对比-点击文字”。提取页面上的数字并与目标值进行比对。
+          测试“逻辑脚本-数值对比”。提取页面上的数字并与目标值进行比对，触发满足或不满足分支动作。
         </div>
         <div style="background: rgba(0,0,0,0.3); padding: 14px; border-radius: 8px; margin-bottom: 12px;">
           当前系统积分: <strong id="user-score" style="color: #fbbf24; font-size: 18px;">88.5</strong> 分
@@ -382,6 +382,41 @@
           </div>
         </div>
       </div>
+
+      <!-- 8. 延时异步文字出现 & 逻辑分支测试 -->
+      <div class="card">
+        <div class="card-title">⑧ 异步加载与逻辑出现文字测试</div>
+        <div class="card-desc">
+          点击「触发延迟加载」后，会在 1.5 秒后动态出现目标提示文案，适合配合「间隔时间」「延时脚本」与「逻辑脚本-出现文字」测试。
+        </div>
+        <div id="async-status-box" style="background: rgba(0,0,0,0.3); padding: 12px; border-radius: 8px; margin-bottom: 12px; font-size: 13px; color: var(--text-muted);">
+          状态：等待触发...
+        </div>
+        <div class="btn-group">
+          <button class="btn btn-primary" onclick="triggerAsyncLoad()">触发延迟加载</button>
+          <button class="btn btn-secondary" onclick="resetAsyncLoad()">重置状态</button>
+        </div>
+      </div>
+
+      <!-- 9. 无图模式、当前值提交与导航历史测试 -->
+      <div class="card">
+        <div class="card-title">⑨ 无图模式、默认表单与导航状态测试</div>
+        <div class="card-desc">
+          检验【无图模式】是否阻断网络图片加载、输入框留空直接以当前预填值提交，以及 Hash 锚点切换历史。
+        </div>
+        <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px; background: rgba(0,0,0,0.25); padding: 10px; border-radius: 8px;">
+          <img id="no-image-probe" src="https://www.baidu.com/img/flexible/logo/pc/result.png" alt="网络图片探针" style="width: 48px; height: 24px; object-fit: contain; border-radius: 4px; background: rgba(255,255,255,0.08);" onload="document.getElementById('no-img-status').innerText='图片已正常加载（有图模式）'; document.getElementById('no-img-status').style.color='#fbbf24';" onerror="document.getElementById('no-img-status').innerText='图片加载被拦截或失败（无图/离线）'; document.getElementById('no-img-status').style.color='#34d399';">
+          <span id="no-img-status" style="font-size: 12px; color: var(--text-muted);">检测中...</span>
+        </div>
+        <form onsubmit="event.preventDefault(); logEvent('默认提交值: ' + document.getElementById('prefilled-input').value);" style="margin-bottom: 10px;">
+          <input class="input-field" id="prefilled-input" name="预设口令" value="AUOK-DEFAULT-TOKEN" />
+          <button type="submit" class="btn btn-success">提交预设口令</button>
+        </form>
+        <div class="btn-group">
+          <button class="btn btn-secondary" onclick="location.hash='#step-1'; logEvent('已切换锚点 #step-1（可测试网页后退）');">进入 #step-1</button>
+          <button class="btn btn-secondary" onclick="location.hash='#step-2'; logEvent('已切换锚点 #step-2（可测试网页前进/后退）');">进入 #step-2</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -414,6 +449,27 @@
       score = Math.max(0, score + delta);
       el.innerText = score.toFixed(1);
       logEvent('积分已更新为: ' + el.innerText);
+    }
+
+    let asyncTimerId = null;
+    function triggerAsyncLoad() {
+      if (asyncTimerId) clearTimeout(asyncTimerId);
+      const box = document.getElementById('async-status-box');
+      box.style.color = '#fbbf24';
+      box.innerText = '状态：正在请求中（1.5秒后完成）...';
+      logEvent('开始异步加载计时...');
+      asyncTimerId = setTimeout(function() {
+        box.style.color = '#34d399';
+        box.innerText = '状态：异步加载完成';
+        logEvent('✅ 异步加载完成（已渲染目标文字）');
+      }, 1500);
+    }
+    function resetAsyncLoad() {
+      if (asyncTimerId) clearTimeout(asyncTimerId);
+      const box = document.getElementById('async-status-box');
+      box.style.color = 'var(--text-muted)';
+      box.innerText = '状态：等待触发...';
+      logEvent('异步状态已重置');
     }
 
     // 初始化白鹭引擎 (Egret) 虚拟 Canvas 画布与 Stage 舞台仿真

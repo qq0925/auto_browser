@@ -36,7 +36,8 @@ class _BrowserViewState extends State<BrowserView> {
   void _loadWelcomePage(InAppWebViewController controller) {
     _lastWelcomeLoadAt = DateTime.now();
     WelcomeManager.getWelcomeContent().then((content) {
-      if (!mounted) return;
+      // 异步返回期间若用户已跳转到真实网址，不再被欢迎页覆写
+      if (!mounted || !WelcomeManager.isWelcomeUrl(widget.tab.url)) return;
       _lastWelcomeLoadAt = DateTime.now();
       controller.loadData(
         data: content,
@@ -66,19 +67,28 @@ class _BrowserViewState extends State<BrowserView> {
     if (targetProxy == _activeProxyAddr) return;
 
     _activeProxyAddr = targetProxy;
+    // 卸载旧环境并置空悬空控制器引用，避免重建完成前脚本误调已销毁 WebView2 实例
+    widget.tab.controller = null;
     final oldEnv = _proxyEnvironment;
     _proxyEnvironment = null;
     oldEnv?.dispose();
 
     if (targetProxy.isEmpty) {
-      _isPreparingProxyEnv = false;
+      if (mounted) {
+        setState(() {
+          _isPreparingProxyEnv = false;
+        });
+      } else {
+        _isPreparingProxyEnv = false;
+      }
       return;
     }
 
     _isPreparingProxyEnv = true;
     final safeTag = targetProxy.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    // 按 tab.id + 代理地址隔离用户目录，防止同代理多窗口争抢同一 WebView2 锁
     final userDataDir =
-        '${Directory.systemTemp.path}${Platform.pathSeparator}auok_wv2_proxy_$safeTag';
+        '${Directory.systemTemp.path}${Platform.pathSeparator}auok_wv2_proxy_${widget.tab.id}_$safeTag';
     WebViewEnvironment.create(
       settings: WebViewEnvironmentSettings(
         userDataFolder: userDataDir,
@@ -102,21 +112,7 @@ class _BrowserViewState extends State<BrowserView> {
     });
   }
 
-  String _normalizeUrl(String input) {
-    var url = input.trim();
-    if (url.isEmpty) return 'about:blank';
-    final lower = url.toLowerCase();
-    if (lower.startsWith('http://') ||
-        lower.startsWith('https://') ||
-        lower.startsWith('file://') ||
-        lower.startsWith('about:') ||
-        lower.startsWith('javascript:') ||
-        lower.startsWith('data:') ||
-        lower.startsWith('blob:')) {
-      return url;
-    }
-    return 'http://$url';
-  }
+  String _normalizeUrl(String input) => BrowserProvider.normalizeUrl(input);
 
   @override
   void didUpdateWidget(covariant BrowserView oldWidget) {
@@ -433,8 +429,11 @@ class _BrowserViewState extends State<BrowserView> {
       ));
     }
 
+    final isDarkMode =
+        context.select<BrowserProvider, bool>((bp) => bp.isDarkMode);
+
     return Container(
-      color: browserProvider.isDarkMode ? Colors.black : Colors.white,
+      color: isDarkMode ? Colors.black : Colors.white,
       child: Stack(
         children: [
           if (Platform.isWindows && _isPreparingProxyEnv)
@@ -904,18 +903,13 @@ class _BrowserViewState extends State<BrowserView> {
                       browserProvider.injectNightMode(controller);
                     } catch (_) {}
 
-                    // 自动化执行期间跳过长达数秒的夜间模式重试轮询，避免争抢 WebView 线程
+                    // 仅保留一次短延时补强（500ms），避免长达 3.2 秒的循环占用 IPC
                     if (Platform.isWindows && !isScriptExecuting) {
-                      for (int i = 0; i < 4; i++) {
-                        await Future.delayed(const Duration(milliseconds: 800));
-                        if (!mounted) break;
+                      await Future.delayed(const Duration(milliseconds: 500));
+                      if (mounted && browserProvider.isDarkMode) {
                         try {
-                          if (browserProvider.isDarkMode) {
-                            browserProvider.injectNightMode(controller);
-                          }
-                        } catch (_) {
-                          break;
-                        }
+                          browserProvider.injectNightMode(controller);
+                        } catch (_) {}
                       }
                     }
                   }
@@ -999,9 +993,9 @@ class _BrowserViewState extends State<BrowserView> {
 
                   if (!mounted) return;
 
-                  // Polling for title updates (SPA support) - Windows only; 自动化执行期间跳过
+                  // 仅当首个标题仍为空或 SPA 切路由时短窗探测 2 次，减少无谓 IPC 轮询
                   if (Platform.isWindows && !isScriptExecuting) {
-                    for (int i = 0; i < 6; i++) {
+                    for (int i = 0; i < 2; i++) {
                       await Future.delayed(const Duration(milliseconds: 500));
                       if (!mounted) break;
                       try {
@@ -1225,7 +1219,7 @@ class _BrowserViewState extends State<BrowserView> {
                   } catch (_) {}
                 }
 
-                if (needsHttpDowngrade) {
+                if (needsHttpDowngrade && navigationAction.isForMainFrame) {
                   controller.loadUrl(
                       urlRequest: URLRequest(url: WebUri(resolvedUrl)));
                   return NavigationActionPolicy.CANCEL;
@@ -1313,27 +1307,11 @@ class _BrowserViewState extends State<BrowserView> {
                       : JsConfirmResponseAction.CANCEL);
             },
             onJsPrompt: (controller, jsPromptRequest) async {
-              final textController =
-                  TextEditingController(text: jsPromptRequest.defaultValue);
               final result = await showDialog<String>(
                 context: context,
-                builder: (context) => AlertDialog(
-                  content: TextField(
-                    controller: textController,
-                    decoration:
-                        InputDecoration(hintText: jsPromptRequest.message),
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('取消'),
-                    ),
-                    TextButton(
-                      onPressed: () =>
-                          Navigator.pop(context, textController.text),
-                      child: const Text('确定'),
-                    ),
-                  ],
+                builder: (_) => _JsPromptDialog(
+                  message: jsPromptRequest.message,
+                  defaultValue: jsPromptRequest.defaultValue,
                 ),
               );
               return JsPromptResponse(
@@ -1363,11 +1341,12 @@ class _BrowserViewState extends State<BrowserView> {
 
   /// 显示长按链接的操作菜单
   void _showLinkActionSheet(
-      BuildContext context, BrowserProvider browserProvider, String url) {
+      BuildContext parentContext, BrowserProvider browserProvider, String url) {
+    final messenger = ScaffoldMessenger.of(parentContext);
     showModalBottomSheet(
-      context: context,
+      context: parentContext,
       backgroundColor: Colors.transparent,
-      builder: (context) => Container(
+      builder: (sheetContext) => Container(
         margin: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: Colors.grey[900],
@@ -1396,36 +1375,35 @@ class _BrowserViewState extends State<BrowserView> {
             const Divider(height: 1, color: Colors.grey),
             // 后台打开
             _buildLinkActionItem(
-              context,
+              sheetContext,
               '后台打开',
               Colors.white,
               () {
-                Navigator.pop(context);
+                Navigator.pop(sheetContext);
                 browserProvider.addTab(initialUrl: url, switchToNewTab: false);
               },
             ),
             const Divider(height: 1, color: Colors.grey),
             // 新标签打开
             _buildLinkActionItem(
-              context,
+              sheetContext,
               '新标签打开',
               Colors.white,
               () {
-                Navigator.pop(context);
+                Navigator.pop(sheetContext);
                 browserProvider.addTab(initialUrl: url, switchToNewTab: true);
               },
             ),
             const Divider(height: 1, color: Colors.grey),
             // 复制链接
             _buildLinkActionItem(
-              context,
+              sheetContext,
               '复制链接',
               Colors.white,
               () {
-                Navigator.pop(context);
-                // 复制链接到剪贴板
+                Navigator.pop(sheetContext);
                 Clipboard.setData(ClipboardData(text: url));
-                ScaffoldMessenger.of(context).showSnackBar(
+                messenger.showSnackBar(
                   const SnackBar(content: Text('链接已复制')),
                 );
               },
@@ -1433,11 +1411,11 @@ class _BrowserViewState extends State<BrowserView> {
             const Divider(height: 1, color: Colors.grey),
             // 下载链接目标
             _buildLinkActionItem(
-              context,
+              sheetContext,
               '下载目标文件',
               Colors.lightBlueAccent,
               () {
-                Navigator.pop(context);
+                Navigator.pop(sheetContext);
                 if (widget.tab.controller != null) {
                   _triggerDownload(widget.tab.controller!, url);
                 }
@@ -1524,5 +1502,53 @@ class _BrowserViewState extends State<BrowserView> {
         cookies: cookieString,
       );
     }
+  }
+}
+
+/// JS prompt 弹窗（内部托管并安全释放 TextEditingController）
+class _JsPromptDialog extends StatefulWidget {
+  final String? message;
+  final String? defaultValue;
+
+  const _JsPromptDialog({this.message, this.defaultValue});
+
+  @override
+  State<_JsPromptDialog> createState() => _JsPromptDialogState();
+}
+
+class _JsPromptDialogState extends State<_JsPromptDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.defaultValue);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: InputDecoration(hintText: widget.message),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: const Text('确定'),
+        ),
+      ],
+    );
   }
 }

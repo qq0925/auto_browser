@@ -45,9 +45,9 @@ class BrowserHomePage extends StatefulWidget {
 
 class _BrowserHomePageState extends State<BrowserHomePage>
     with WidgetsBindingObserver {
-  final TextEditingController _urlController = TextEditingController();
   bool _isAppStarting = true;
   bool _showSplashOverlay = true;
+  BrowserProvider? _observedBrowserProvider;
 
   @override
   void initState() {
@@ -59,8 +59,9 @@ class _BrowserHomePageState extends State<BrowserHomePage>
 
   @override
   void dispose() {
+    _observedBrowserProvider?.removeListener(_onProviderInitialized);
+    _observedBrowserProvider = null;
     WidgetsBinding.instance.removeObserver(this);
-    _urlController.dispose();
     super.dispose();
   }
 
@@ -93,14 +94,15 @@ class _BrowserHomePageState extends State<BrowserHomePage>
       timeout: const Duration(seconds: 3),
     );
     if (fetched != null && fetched.changed && mounted) {
-      for (var tab in browserProvider.tabs) {
+      for (final tab in List<BrowserTab>.from(browserProvider.tabs)) {
+        if (!mounted) break;
         // 只有确实处于欢迎页且未在导航跳转中的标签才静默更新，杜绝在点击链接加载期间被误重载
         final isWelcome = tab.url == 'about:blank' ||
             tab.url.isEmpty ||
-            tab.url.endsWith('welcome.html') ||
-            tab.url == 'file:///welcome.html';
+            WelcomeManager.isWelcomeUrl(tab.url);
         if (isWelcome && !tab.isLoading) {
           final pageIdx = await _getCurrentWelcomePageIndex(tab.controller);
+          if (!mounted) break;
           final content = WelcomeManager.buildDualScreenHtml(
             fetched.page1,
             fetched.page2,
@@ -129,6 +131,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
     if (browserProvider.isInitialized) {
       await _initTabs();
     } else {
+      _observedBrowserProvider = browserProvider;
       browserProvider.addListener(_onProviderInitialized);
     }
 
@@ -147,9 +150,15 @@ class _BrowserHomePageState extends State<BrowserHomePage>
   }
 
   void _onProviderInitialized() {
-    final browserProvider = context.read<BrowserProvider>();
+    if (!mounted) {
+      _observedBrowserProvider?.removeListener(_onProviderInitialized);
+      _observedBrowserProvider = null;
+      return;
+    }
+    final browserProvider = _observedBrowserProvider ?? context.read<BrowserProvider>();
     if (browserProvider.isInitialized) {
       browserProvider.removeListener(_onProviderInitialized);
+      _observedBrowserProvider = null;
       _initTabs();
     }
   }
@@ -164,18 +173,19 @@ class _BrowserHomePageState extends State<BrowserHomePage>
     final browserProvider = context.read<BrowserProvider>();
     final scriptProvider = context.read<ScriptProvider>();
 
-    // 全局设置事件驱动智能网页加载等待回调（0ms 事件唤醒 + 首屏渲染门控 + 防 Stale DOM 旧页面误触）
+    // 全局设置事件驱动智能网页加载等待回调（优先绑定执行源 targetTab，避免多标签并发串台）
     scriptProvider.setWaitForPageLoadCallback((
-        {preNavToken,
+        {targetTab,
+        preNavToken,
         preUrl,
         preLoadStartEpoch,
         preLoadStopEpoch,
         probeWindowMs = 80}) async {
-      final tab = browserProvider.currentTab;
+      final tab = targetTab ?? browserProvider.currentTab;
       if (tab == null) return;
 
-      final controller = tab.controller;
-      final isFastMode = tab.executionMode == '极速' || scriptProvider.isFastMode;
+      final isFastMode = tab.executionMode == '极速' ||
+          (!tab.hasCustomExecutionConfig && scriptProvider.isFastMode);
       const int timeoutMs = 30000;
       final stopwatch = Stopwatch()..start();
 
@@ -212,20 +222,21 @@ class _BrowserHomePageState extends State<BrowserHomePage>
             break;
           }
 
-          if (controller != null) {
+          final curCtrl = tab.controller;
+          if (curCtrl != null) {
             try {
-              if (await controller.isLoading()) {
+              if (await curCtrl.isLoading()) {
                 hasNavStarted = true;
                 break;
               }
               if (preUrl != null && preUrl.isNotEmpty) {
-                final curUrl = (await controller.getUrl())?.toString();
+                final curUrl = (await curCtrl.getUrl())?.toString();
                 if (curUrl != null && curUrl.isNotEmpty && curUrl != preUrl) {
                   hasNavStarted = true;
                   break;
                 }
               }
-              final token = await controller.evaluateJavascript(
+              final token = await curCtrl.evaluateJavascript(
                 source: 'window.__auok_nav_mark',
               );
               if (token == null || token.toString() != preNavToken) {
@@ -253,7 +264,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
         }
       }
 
-      if (controller != null) {
+      if (tab.controller != null) {
         final alreadyStoppedByEvent = isFastMode || (hasNavStarted && preLoadStopEpoch != null && tab.loadStopEpoch > preLoadStopEpoch && !tab.isLoading);
         while (!alreadyStoppedByEvent && stopwatch.elapsedMilliseconds < timeoutMs) {
           if (!isFastMode && tab.isLoading) {
@@ -265,7 +276,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
           }
           bool currentlyLoading = false;
           try {
-            currentlyLoading = await controller.isLoading();
+            currentlyLoading = await (tab.controller?.isLoading() ?? Future.value(false));
           } catch (_) {}
           if (!currentlyLoading) break;
           await Future.delayed(Duration(milliseconds: isFastMode ? 10 : 15));
@@ -274,7 +285,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
 
       // 3. DOM 与首屏渲染就绪阶段：单次 IPC 检查 readyState、主体渲染内容与旧页面标记销毁状态
       // 新页面就绪且 DOM 已挂载内容后 0ms 直接放行；若尚为空壳骨架屏则短窗等待渲染完成
-      if (controller != null && stopwatch.elapsedMilliseconds < timeoutMs) {
+      if (tab.controller != null && stopwatch.elapsedMilliseconds < timeoutMs) {
         int domCheckCount = 0;
         final maxDomChecks = isFastMode ? 300 : 100; // 极速/稳定检查次数上限
         int readyButEmptyCount = 0;
@@ -289,8 +300,10 @@ class _BrowserHomePageState extends State<BrowserHomePage>
               timeout: Duration(milliseconds: remainMs),
             );
           }
+          final activeCtrl = tab.controller;
+          if (activeCtrl == null) break;
           try {
-            final res = await controller.evaluateJavascript(
+            final res = await activeCtrl.evaluateJavascript(
               source:
                   (isFastMode || (tab.loadStopEpoch > (preLoadStopEpoch ?? -1) && !tab.isLoading))
                       ? '(function(){var r=(document.readyState==="complete"||document.readyState==="interactive")?"1":"0";var c=(document.body&&(document.body.children.length>0||(document.body.textContent||"").trim().length>0))?"1":"0";return r+":"+c+":"+(window.__auok_nav_mark||"");})()'
@@ -550,15 +563,6 @@ class _BrowserHomePageState extends State<BrowserHomePage>
             }
           });
         }
-
-        if (activeState.tab != null) {
-          final currentUrl = activeState.url;
-          final displayUrl = currentUrl.startsWith('file://') ? '' : currentUrl;
-          if (_urlController.text != displayUrl &&
-              !FocusScope.of(context).hasFocus) {
-            _urlController.text = displayUrl;
-          }
-        }
         return child!;
       },
       child: Stack(
@@ -793,17 +797,37 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                     .read<BrowserProvider>();
                                                 final sp = context
                                                     .read<ScriptProvider>();
-                                                if (bp.currentTab != null) {
+                                                final targetTab = bp.currentTab;
+                                                if (targetTab != null) {
                                                   Navigator.push(
                                                     context,
                                                     PageRouteBuilder(
+                                                      opaque: true,
+                                                      transitionDuration:
+                                                          const Duration(
+                                                              milliseconds:
+                                                                  120),
+                                                      reverseTransitionDuration:
+                                                          const Duration(
+                                                              milliseconds:
+                                                                  100),
+                                                      transitionsBuilder:
+                                                          (context,
+                                                              animation,
+                                                              secondaryAnimation,
+                                                              child) {
+                                                        return FadeTransition(
+                                                          opacity: animation,
+                                                          child: child,
+                                                        );
+                                                      },
                                                       pageBuilder: (context,
                                                               animation,
                                                               secondaryAnimation) =>
                                                           UrlSearchOverlay(
                                                         initialUrl: isWelcomePage
                                                             ? ''
-                                                            : bp.currentTab!.url,
+                                                            : targetTab.url,
                                                         onSubmitted:
                                                             (value) async {
                                                           if (value
@@ -823,7 +847,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                                           url == 'welcome_2.html'
                                                                               ? 1
                                                                               : 0);
-                                                              await bp.currentTab!
+                                                              await targetTab
                                                                   .controller
                                                                   ?.loadData(
                                                                       data:
@@ -842,7 +866,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                                   await rootBundle
                                                                       .loadString(
                                                                           'assets/guide.html');
-                                                              await bp.currentTab!
+                                                              await targetTab
                                                                   .controller
                                                                   ?.loadData(
                                                                       data:
@@ -864,7 +888,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                                   await rootBundle
                                                                       .loadString(
                                                                           'assets/test_page.html');
-                                                              await bp.currentTab!
+                                                              await targetTab
                                                                   .controller
                                                                   ?.loadData(
                                                                       data:
@@ -926,7 +950,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                                     url);
                                                               }
 
-                                                              await bp.currentTab!
+                                                              await targetTab
                                                                   .controller
                                                                   ?.loadUrl(
                                                                       urlRequest:
@@ -1105,23 +1129,33 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                               } else if (value == 'night_mode') {
                                 bp.toggleDarkMode(!bp.isDarkMode);
                               } else if (value == 'about') {
-                                // 获取应用版本信息
+                                // 获取应用版本信息（带异常兜底与暗色模式适配）
+                                final hostContext = this.context;
                                 PackageInfo.fromPlatform().then((packageInfo) {
-                                  if (!context.mounted) return;
+                                  return '${packageInfo.version}.${packageInfo.buildNumber}';
+                                }).catchError((_) => '').then((versionText) {
+                                  if (!hostContext.mounted) return;
+                                  final isDark = bp.isDarkMode;
+                                  final cardBg = isDark
+                                      ? const Color(0xFF262626)
+                                      : Colors.white;
+                                  final titleColor = isDark
+                                      ? Colors.white
+                                      : Colors.black87;
                                   showDialog(
-                                    context: context,
+                                    context: hostContext,
                                     barrierDismissible: true,
-                                    builder: (context) => GestureDetector(
-                                      onTap: () => Navigator.pop(context),
+                                    builder: (dialogCtx) => GestureDetector(
+                                      onTap: () => Navigator.pop(dialogCtx),
                                       child: Dialog(
                                         backgroundColor: Colors.transparent,
                                         insetPadding: const EdgeInsets.all(24),
                                         child: GestureDetector(
-                                          onTap: () => Navigator.pop(context),
+                                          onTap: () => Navigator.pop(dialogCtx),
                                           child: Container(
                                             padding: const EdgeInsets.all(24),
                                             decoration: BoxDecoration(
-                                              color: Colors.white,
+                                              color: cardBg,
                                               borderRadius:
                                                   BorderRadius.circular(16),
                                             ),
@@ -1138,28 +1172,30 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                   ),
                                                 ),
                                                 const SizedBox(height: 16),
-                                                const Text(
+                                                Text(
                                                   'Auok浏览器',
                                                   style: TextStyle(
                                                     fontSize: 20,
                                                     fontWeight: FontWeight.bold,
-                                                    color: Colors.black87,
+                                                    color: titleColor,
                                                   ),
                                                 ),
-                                                const SizedBox(height: 8),
-                                                Text(
-                                                  '版本 ${packageInfo.version}.${packageInfo.buildNumber}',
-                                                  style: const TextStyle(
-                                                    color: Colors.grey,
-                                                    fontSize: 14,
+                                                if (versionText.isNotEmpty) ...[
+                                                  const SizedBox(height: 8),
+                                                  Text(
+                                                    '版本 $versionText',
+                                                    style: const TextStyle(
+                                                      color: Colors.grey,
+                                                      fontSize: 14,
+                                                    ),
                                                   ),
-                                                ),
+                                                ],
                                                 const SizedBox(height: 24),
-                                                const Text(
+                                                Text(
                                                   '支持自动化的跨平台浏览器\nBy Lin.',
                                                   textAlign: TextAlign.center,
                                                   style: TextStyle(
-                                                    color: Colors.black87,
+                                                    color: titleColor,
                                                     fontSize: 16,
                                                     height: 1.5,
                                                   ),
@@ -1177,26 +1213,30 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                             itemBuilder: (context) {
                               final isDark =
                                   context.read<BrowserProvider>().isDarkMode;
+                              final menuIconColor = Theme.of(context)
+                                      .iconTheme
+                                      .color ??
+                                  (isDark ? Colors.white70 : Colors.black87);
                               return [
-                                const PopupMenuItem(
+                                PopupMenuItem(
                                   value: 'downloads',
                                   child: Row(
                                     children: [
                                       Icon(Icons.download_rounded,
-                                          color: Colors.black87, size: 20),
-                                      SizedBox(width: 12),
-                                      Text('下载管理'),
+                                          color: menuIconColor, size: 20),
+                                      const SizedBox(width: 12),
+                                      const Text('下载管理'),
                                     ],
                                   ),
                                 ),
-                                const PopupMenuItem(
+                                PopupMenuItem(
                                   value: 'page_info',
                                   child: Row(
                                     children: [
                                       Icon(Icons.info_outline,
-                                          color: Colors.black87, size: 20),
-                                      SizedBox(width: 12),
-                                      Text('页面属性'),
+                                          color: menuIconColor, size: 20),
+                                      const SizedBox(width: 12),
+                                      const Text('页面属性'),
                                     ],
                                   ),
                                 ),
@@ -1208,24 +1248,21 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                           isDark
                                               ? Icons.light_mode
                                               : Icons.dark_mode,
-                                          color: Theme.of(context)
-                                                  .iconTheme
-                                                  .color ??
-                                              Colors.black87,
+                                          color: menuIconColor,
                                           size: 20),
                                       const SizedBox(width: 12),
                                       Text(isDark ? '日间模式' : '夜间模式'),
                                     ],
                                   ),
                                 ),
-                                const PopupMenuItem(
+                                PopupMenuItem(
                                   value: 'about',
                                   child: Row(
                                     children: [
                                       Icon(Icons.help_outline,
-                                          color: Colors.black87, size: 20),
-                                      SizedBox(width: 12),
-                                      Text('关于'),
+                                          color: menuIconColor, size: 20),
+                                      const SizedBox(width: 12),
+                                      const Text('关于'),
                                     ],
                                   ),
                                 ),
@@ -1262,16 +1299,25 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                   ),
                   body: Stack(
                     children: [
-                      // WebView 区域：仅在标签页集合或当前激活索引变更时重建，隔离脚本高频通知
-                      Selector<BrowserProvider,
-                          ({List<String> tabIds, int currentIndex})>(
+                      // WebView 区域：仅在标签列表、当前激活索引或任意标签代理配置变更时重建（同步触发 Windows WebView2 环境热切换）
+                      Selector<
+                          BrowserProvider,
+                          ({
+                            List<String> tabIds,
+                            List<String> proxySignatures,
+                            int currentIndex
+                          })>(
                         selector: (_, bp) => (
                           tabIds: bp.tabs.map((t) => t.id).toList(),
+                          proxySignatures:
+                              bp.tabs.map((t) => t.proxySignature).toList(),
                           currentIndex: bp.currentIndex,
                         ),
                         shouldRebuild: (prev, next) =>
                             prev.currentIndex != next.currentIndex ||
-                            !listEquals(prev.tabIds, next.tabIds),
+                            !listEquals(prev.tabIds, next.tabIds) ||
+                            !listEquals(
+                                prev.proxySignatures, next.proxySignatures),
                         builder: (context, tabState, _) {
                           final bp = context.read<BrowserProvider>();
                           if (bp.tabs.isEmpty) {
@@ -1300,15 +1346,18 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                         child: RightScriptPanel(
                           onAddScript: () async {
                             final sp = context.read<ScriptProvider>();
+                            if (sp.isExecuting) return;
                             final result = await showDialog<Script>(
                               context: context,
                               builder: (context) => const AddScriptDialog(),
                             );
-                            if (result != null && mounted) {
+                            if (result != null && mounted && !sp.isExecuting) {
                               sp.addScript(result);
                             }
                           },
                           onGlobalSettings: () {
+                            final sp = context.read<ScriptProvider>();
+                            if (sp.isExecuting) return;
                             showDialog(
                               context: context,
                               builder: (context) =>
@@ -1559,45 +1608,50 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                   IconButton(
                     icon: const Icon(Icons.menu, color: Colors.white),
                     onPressed: () {
-                      final browser = context.read<BrowserProvider>();
-                      final scriptProvider = context.read<ScriptProvider>();
+                      final parentContext = this.context;
+                      final browser = parentContext.read<BrowserProvider>();
+                      final scriptProvider =
+                          parentContext.read<ScriptProvider>();
                       final downloadProvider =
-                          context.read<DownloadProvider>();
+                          parentContext.read<DownloadProvider>();
                       showModalBottomSheet(
-                        context: context,
+                        context: parentContext,
                         backgroundColor: Colors.transparent,
-                        builder: (context) => BottomGridMenu(
+                        builder: (sheetContext) => BottomGridMenu(
                           isAutoRefreshActive:
                               browser.currentTab?.isAutoRefreshActive ?? false,
                           isExecuting: scriptProvider.isExecuting,
                           isRecording: scriptProvider.isRecording,
                           onBookmarksHistory: () {
-                            Navigator.pop(context);
+                            Navigator.pop(sheetContext);
+                            if (!parentContext.mounted) return;
                             Navigator.push(
-                              context,
+                              parentContext,
                               MaterialPageRoute(
-                                builder: (context) =>
-                                    const BookmarksHistoryDialog(),
+                                builder: (_) => const BookmarksHistoryDialog(),
                               ),
                             );
                           },
                           onAutoRefresh: () {
-                            Navigator.pop(context);
+                            Navigator.pop(sheetContext);
+                            if (!parentContext.mounted) return;
                             if (browser.currentTab != null) {
                               if (browser.currentTab!.isAutoRefreshActive) {
                                 browser.currentTab!.stopAutoRefresh();
-                                ScaffoldMessenger.of(context).showSnackBar(
+                                ScaffoldMessenger.of(parentContext)
+                                    .showSnackBar(
                                   const SnackBar(content: Text('已取消自动刷新')),
                                 );
                               } else {
+                                final messenger =
+                                    ScaffoldMessenger.of(parentContext);
                                 showDialog(
-                                  context: context,
-                                  builder: (context) => AutoRefreshDialog(
+                                  context: parentContext,
+                                  builder: (_) => AutoRefreshDialog(
                                     onConfirm: (interval, count) {
                                       browser.currentTab!
                                           .startAutoRefresh(interval, count);
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
+                                      messenger.showSnackBar(
                                         SnackBar(
                                           content: Text(
                                               '已开启自动刷新: $interval秒, ${count == 0 ? "无限" : count}次'),
@@ -1610,19 +1664,20 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                             }
                           },
                           onRecordScript: () {
-                            Navigator.pop(context);
+                            Navigator.pop(sheetContext);
                             _handleRecordScriptRequest(
                                 browser, scriptProvider);
                           },
                           onCookieManager: () {
-                            Navigator.pop(context);
+                            Navigator.pop(sheetContext);
+                            if (!parentContext.mounted) return;
                             if (browser.currentTab != null &&
                                 browser.currentTab!.url.isNotEmpty &&
                                 !browser.currentTab!.url
                                     .startsWith('file://')) {
                               showDialog(
-                                context: context,
-                                builder: (context) => CookieManagerDialog(
+                                context: parentContext,
+                                builder: (_) => CookieManagerDialog(
                                   currentUrl: browser.currentTab!.url,
                                   onReloadRequired: () {
                                     browser.currentTab!.controller?.reload();
@@ -1630,7 +1685,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                 ),
                               );
                             } else {
-                              ScaffoldMessenger.of(context).showSnackBar(
+                              ScaffoldMessenger.of(parentContext).showSnackBar(
                                 const SnackBar(
                                     content: Text('请先打开目标网页后再管理 Cookie/账号')),
                               );
@@ -1638,15 +1693,17 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                           },
                           activeDownloadCount: downloadProvider.activeCount,
                           onDownloads: () {
-                            Navigator.pop(context);
-                            DownloadManagerDialog.show(context);
+                            Navigator.pop(sheetContext);
+                            if (parentContext.mounted) {
+                              DownloadManagerDialog.show(parentContext);
+                            }
                           },
                           onSettings: () {
-                            Navigator.pop(context);
+                            Navigator.pop(sheetContext);
+                            if (!parentContext.mounted) return;
                             showDialog(
-                              context: context,
-                              builder: (context) =>
-                                  const BrowserSettingsDialog(),
+                              context: parentContext,
+                              builder: (_) => const BrowserSettingsDialog(),
                             );
                           },
                         ),
@@ -2083,7 +2140,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                           offset: const Offset(0, -360),
                           onSelected: (action) {
                             _handleTabsMenuAction(
-                              context,
+                              this.context,
                               bottomSheetContext,
                               currentBrowser,
                               scriptProvider,

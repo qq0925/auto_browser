@@ -58,7 +58,7 @@ class Program {
             string appDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "AuokBrowser",
-                "v1.1.22_30_$stamp"
+                "v1.1.23_31_$stamp"
             );
             string exePath = Path.Combine(appDir, "auto_browser.exe");
             if (!File.Exists(exePath)) {

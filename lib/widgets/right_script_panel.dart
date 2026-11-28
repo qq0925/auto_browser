@@ -29,6 +29,23 @@ class RightScriptPanel extends StatelessWidget {
     this.onRecordScript,
   });
 
+  /// 脚本运行或暂停期间禁止修改列表与运行参数，避免索引错位或循环状态分裂
+  bool _guardNotExecuting(BuildContext context, ScriptProvider scriptProvider) {
+    if (!scriptProvider.isExecuting) return true;
+    final message = scriptProvider.isPaused
+        ? '脚本已暂停，请先点击「停止」后再修改脚本或设置'
+        : '脚本正在运行中，请先停止后再修改脚本或设置';
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final scriptProvider = context.watch<ScriptProvider>();
@@ -45,7 +62,11 @@ class RightScriptPanel extends StatelessWidget {
           children: [
           // --- Top Section: Global Settings ---
           InkWell(
-            onTap: onGlobalSettings,
+            onTap: () {
+              if (_guardNotExecuting(context, scriptProvider)) {
+                onGlobalSettings();
+              }
+            },
             child: Container(
               constraints: const BoxConstraints(minHeight: 44),
               width: double.infinity,
@@ -109,7 +130,11 @@ class RightScriptPanel extends StatelessWidget {
 
           // --- 运行模式展示条 (点击可打开全局设置切换极速/稳定) ---
           InkWell(
-            onTap: onGlobalSettings,
+            onTap: () {
+              if (_guardNotExecuting(context, scriptProvider)) {
+                onGlobalSettings();
+              }
+            },
             child: Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
@@ -226,19 +251,32 @@ class RightScriptPanel extends StatelessWidget {
 
                 // Add Script Button
                 InkWell(
-                  onTap: onAddScript,
+                  onTap: () {
+                    if (_guardNotExecuting(context, scriptProvider)) {
+                      onAddScript();
+                    }
+                  },
                   child: Container(
                     padding: const EdgeInsets.symmetric(vertical: 12),
-                    child: const Row(
+                    child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.add_circle_outline,
-                            color: Colors.white, size: 18),
-                        SizedBox(width: 6),
+                        Icon(
+                          scriptProvider.isExecuting
+                              ? Icons.lock_outline
+                              : Icons.add_circle_outline,
+                          color: scriptProvider.isExecuting
+                              ? Colors.white54
+                              : Colors.white,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 6),
                         Text(
                           '添加脚本',
                           style: TextStyle(
-                            color: Colors.white,
+                            color: scriptProvider.isExecuting
+                                ? Colors.white54
+                                : Colors.white,
                             fontSize: 12,
                           ),
                         ),
@@ -776,6 +814,7 @@ class RightScriptPanel extends StatelessWidget {
 
     return GestureDetector(
       onTap: () {
+        if (!_guardNotExecuting(context, scriptProvider)) return;
         showDialog(
           context: context,
           builder: (context) => AddScriptDialog(
@@ -785,6 +824,7 @@ class RightScriptPanel extends StatelessWidget {
         );
       },
       onLongPress: () {
+        if (!_guardNotExecuting(context, scriptProvider)) return;
         _showScriptContextMenu(context, scriptProvider, index);
       },
       behavior: HitTestBehavior.opaque,
@@ -1001,19 +1041,21 @@ class RightScriptPanel extends StatelessWidget {
                     context: parentContext,
                     builder: (context) => const AddScriptDialog(),
                   );
-                  if (result != null) {
-                    scriptProvider.insertScript(index, result);
+                  if (result != null &&
+                      parentContext.mounted &&
+                      !scriptProvider.isExecuting) {
+                    final insertPos = index <= scriptProvider.scripts.length
+                        ? index
+                        : scriptProvider.scripts.length;
+                    scriptProvider.insertScript(insertPos, result);
 
-                    // Show result
-                    if (parentContext.mounted) {
-                      ScaffoldMessenger.of(parentContext).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                              '已插入到位置 $index，现在共${scriptProvider.scripts.length}个脚本'),
-                          duration: const Duration(seconds: 2),
-                        ),
-                      );
-                    }
+                    ScaffoldMessenger.of(parentContext).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                            '已插入到位置 $insertPos，现在共${scriptProvider.scripts.length}个脚本'),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
                   }
                 },
               ),
@@ -1452,44 +1494,10 @@ class RightScriptPanel extends StatelessWidget {
         if (!context.mounted) return;
 
         // Show filename input dialog
-        final TextEditingController filenameController = TextEditingController(
-          text: 'script_${DateTime.now().millisecondsSinceEpoch}',
-        );
-
         final filename = await showDialog<String>(
           context: context,
-          builder: (context) => AlertDialog(
-            backgroundColor: const Color(0xFF2C2C2C),
-            title: const Text('输入文件名', style: TextStyle(color: Colors.white)),
-            content: TextField(
-              controller: filenameController,
-              autofocus: true,
-              style: const TextStyle(color: Colors.white),
-              decoration: const InputDecoration(
-                hintText: '脚本名称',
-                hintStyle: TextStyle(color: Colors.white54),
-                suffixText: '.json',
-                suffixStyle: TextStyle(color: Colors.white54),
-                enabledBorder: UnderlineInputBorder(
-                  borderSide: BorderSide(color: Colors.white54),
-                ),
-                focusedBorder: UnderlineInputBorder(
-                  borderSide: BorderSide(color: Colors.blue),
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('取消', style: TextStyle(color: Colors.white)),
-              ),
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(context, filenameController.text);
-                },
-                child: const Text('保存', style: TextStyle(color: Colors.blue)),
-              ),
-            ],
+          builder: (_) => _ScriptFilenameDialog(
+            initialName: 'script_${DateTime.now().millisecondsSinceEpoch}',
           ),
         );
 
@@ -1675,11 +1683,15 @@ class RightScriptPanel extends StatelessWidget {
           filePath = result as String;
         }
 
-        if (!filePath.toLowerCase().endsWith('.json')) {
+        final targetTab = scriptProvider.currentTab;
+        if (targetTab == null || targetTab.isExecutingScript) return;
+
+        final lowerPath = filePath.toLowerCase();
+        if (!lowerPath.endsWith('.json') && !lowerPath.endsWith('.zds')) {
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
-                content: Text('请选择 .json 格式的脚本文件'),
+                content: Text('请选择 .json 或 .zds 格式的脚本文件'),
                 backgroundColor: Colors.orange,
               ),
             );
@@ -1690,11 +1702,8 @@ class RightScriptPanel extends StatelessWidget {
         final file = File(filePath);
         final content = await file.readAsString();
 
-        // Import script
-        scriptProvider.importScript(content);
-
-        // Update file path for this tab
-        scriptProvider.updateScriptFilePath(filePath);
+        // 严格导入到发起读取时的目标标签页（不受期间切页影响）
+        scriptProvider.importScriptToTab(content, targetTab, filePath);
 
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -1805,6 +1814,67 @@ class _RepeatCountDialogState extends State<_RepeatCountDialog> {
         TextButton(
           onPressed: () => _submit(),
           child: const Text('确定', style: TextStyle(color: Colors.blue)),
+        ),
+      ],
+    );
+  }
+}
+
+/// 脚本保存文件名输入框弹窗（内部托管并安全释放 TextEditingController）
+class _ScriptFilenameDialog extends StatefulWidget {
+  final String initialName;
+
+  const _ScriptFilenameDialog({required this.initialName});
+
+  @override
+  State<_ScriptFilenameDialog> createState() => _ScriptFilenameDialogState();
+}
+
+class _ScriptFilenameDialogState extends State<_ScriptFilenameDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: const Color(0xFF2C2C2C),
+      title: const Text('输入文件名', style: TextStyle(color: Colors.white)),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        style: const TextStyle(color: Colors.white),
+        decoration: const InputDecoration(
+          hintText: '脚本名称',
+          hintStyle: TextStyle(color: Colors.white54),
+          suffixText: '.json',
+          suffixStyle: TextStyle(color: Colors.white54),
+          enabledBorder: UnderlineInputBorder(
+            borderSide: BorderSide(color: Colors.white54),
+          ),
+          focusedBorder: UnderlineInputBorder(
+            borderSide: BorderSide(color: Colors.blue),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消', style: TextStyle(color: Colors.white)),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: const Text('保存', style: TextStyle(color: Colors.blue)),
         ),
       ],
     );

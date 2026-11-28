@@ -56,10 +56,23 @@ class BrowserProvider extends ChangeNotifier {
     });
   }
 
+  Future<void> _saveQueue = Future<void>.value();
+  bool _isDisposed = false;
+
+  void _safeNotifyListeners() {
+    if (!_isDisposed) {
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
+    _isDisposed = true;
     _saveBookmarksAndHistoryTimer?.cancel();
     _saveTabsStateTimer?.cancel();
+    for (final tab in _tabs) {
+      tab.stopAutoRefresh();
+    }
     currentProgressNotifier.dispose();
     super.dispose();
   }
@@ -91,9 +104,10 @@ class BrowserProvider extends ChangeNotifier {
   int get currentIndex => _currentIndex;
   List<Bookmark> get bookmarks => _bookmarks;
 
-  // Filter welcome.html from visible history
-  List<HistoryItem> get history =>
-      _history.where((item) => !item.url.endsWith('welcome.html')).toList();
+  // Filter welcome pages from visible history
+  List<HistoryItem> get history => _history
+      .where((item) => !WelcomeManager.isWelcomeUrl(item.url))
+      .toList();
 
   bool get isDarkMode => _isDarkMode;
   bool get keepScreenOn => _keepScreenOn;
@@ -110,9 +124,14 @@ class BrowserProvider extends ChangeNotifier {
           ? _tabs[_currentIndex]
           : null;
 
+  late final Future<void> _initFuture;
+
   BrowserProvider() {
-    _init();
+    _initFuture = _init();
   }
+
+  /// 供启动页与自动化测试显式等待异步初始化完成
+  Future<void> ensureInitialized() => _initFuture;
 
   Future<void> _init() async {
     await _loadBookmarksAndHistory();
@@ -130,7 +149,7 @@ class BrowserProvider extends ChangeNotifier {
 
     // Apply restored dark mode to any existing tabs (handling race condition)
     if (_isDarkMode && _nightCssContent != null) {
-      for (var tab in _tabs) {
+      for (final tab in List<BrowserTab>.from(_tabs)) {
         if (tab.controller != null && nightModeUserScript != null) {
           tab.controller!.addUserScript(userScript: nightModeUserScript!);
           _injectNightMode(tab.controller!);
@@ -142,7 +161,7 @@ class BrowserProvider extends ChangeNotifier {
     WelcomeManager.updateWelcomeInBackground();
 
     _isInitialized = true;
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   bool _isInitialized = false;
@@ -209,31 +228,43 @@ class BrowserProvider extends ChangeNotifier {
 
   void toggleDarkMode(bool value) {
     _isDarkMode = value;
-    notifyListeners();
+    _safeNotifyListeners();
     _saveTabsState();
 
-    // Apply to all tabs
-    for (var tab in _tabs) {
-      tab.controller?.setSettings(
+    // 统一同步所有标签页的夜间模式（不覆盖各标签独立 UA 视图模式），关闭时彻底清除注入样式
+    for (final tab in List<BrowserTab>.from(_tabs)) {
+      final ctrl = tab.controller;
+      if (ctrl == null) continue;
+      try {
+        ctrl.setSettings(
           settings: InAppWebViewSettings(
-        preferredContentMode: _getPreferredContentMode(userAgent),
-      ));
+            preferredContentMode: getPreferredContentModeForTab(tab),
+            forceDark: value ? ForceDark.ON : ForceDark.OFF,
+          ),
+        );
+      } catch (_) {}
 
       if (value) {
-        if (tab.controller != null && nightModeUserScript != null) {
-          // Add UserScript for future navigations
-          tab.controller!.addUserScript(userScript: nightModeUserScript!);
-          // Inject immediately for current page
-          _injectNightMode(tab.controller!);
+        if (nightModeUserScript != null) {
+          ctrl.addUserScript(userScript: nightModeUserScript!);
+          _injectNightMode(ctrl);
         }
       } else {
-        if (tab.controller != null && nightModeUserScript != null) {
-          // Remove UserScript
-          tab.controller!.removeUserScript(userScript: nightModeUserScript!);
-          // Remove style from current page
-          tab.controller!.evaluateJavascript(
-              source: "document.getElementById('auok-night-mode')?.remove();");
+        if (nightModeUserScript != null) {
+          ctrl.removeUserScript(userScript: nightModeUserScript!);
         }
+        ctrl.evaluateJavascript(source: '''
+          (function() {
+            try {
+              var s = document.getElementById('auok-night-mode');
+              if (s && s.parentNode) s.parentNode.removeChild(s);
+              var h = document.getElementById('auok-night-hide');
+              if (h && h.parentNode) h.parentNode.removeChild(h);
+              if (document.body) document.body.style.backgroundColor = '';
+              if (document.documentElement) document.documentElement.style.backgroundColor = '';
+            } catch(e) {}
+          })();
+        ''');
       }
     }
   }
@@ -246,20 +277,13 @@ class BrowserProvider extends ChangeNotifier {
     if (css != null) {
       try {
         if (Platform.isWindows) {
-          // Windows-specific aggressive injection
-          // 1. Try official CSS injection (Best for Windows/WebView2)
-          controller.injectCSSCode(source: css);
-
-          // 2. Fallback: JS Injection of Style Tag (Original method)
+          // 注入可移除的 #auok-night-mode 样式节点，便于关闭夜间模式时完整还原
           controller.evaluateJavascript(source: _getNightModeJs());
-
-          // 3. Nuclear Option: Direct Style Manipulation (For stubborn pages)
-          // Force background to dark immediately
           controller.evaluateJavascript(source: """
             (function() {
               try {
-                document.body.style.backgroundColor = '#121212';
-                document.documentElement.style.backgroundColor = '#121212';
+                if (document.body) document.body.style.backgroundColor = '#121212';
+                if (document.documentElement) document.documentElement.style.backgroundColor = '#121212';
               } catch(e) {}
             })();
           """);
@@ -381,14 +405,14 @@ class BrowserProvider extends ChangeNotifier {
   /// 切换全局无图模式，并立即同步到所有已打开且未单独覆盖的标签页
   void toggleNoImageMode(bool value) async {
     _isNoImageMode = value;
-    notifyListeners();
+    _safeNotifyListeners();
     _saveTabsState();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('browser_no_image_mode', value);
     } catch (_) {}
 
-    for (final tab in _tabs) {
+    for (final tab in List<BrowserTab>.from(_tabs)) {
       if (tab.controller != null && tab.noImageMode == null) {
         try {
           await applyNoImageModeToController(tab.controller!, value);
@@ -403,16 +427,19 @@ class BrowserProvider extends ChangeNotifier {
   void setFontSize(String size) async {
     if (fontSizeZoomMap.containsKey(size)) {
       _fontSize = size;
-      notifyListeners();
+      _safeNotifyListeners();
       _saveTabsState();
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('browser_font_size', size);
       } catch (_) {}
 
-      for (var tab in _tabs) {
+      for (final tab in List<BrowserTab>.from(_tabs)) {
         if (tab.controller != null) {
           try {
+            await tab.controller!.setSettings(
+              settings: InAppWebViewSettings(textZoom: textZoom),
+            );
             applyFontSizeToController(tab.controller!);
           } catch (_) {}
         }
@@ -493,8 +520,9 @@ class BrowserProvider extends ChangeNotifier {
     if (switchToNewTab) {
       _currentIndex = _tabs.length - 1;
       currentProgressNotifier.value = tab.progress;
+      applyProxyForTab(tab);
     }
-    notifyListeners();
+    _safeNotifyListeners();
     _saveTabsState();
   }
 
@@ -527,8 +555,11 @@ class BrowserProvider extends ChangeNotifier {
       _currentIndex--;
     }
 
+    if (currentTab != null) {
+      applyProxyForTab(currentTab!);
+    }
     currentProgressNotifier.value = currentTab?.progress ?? 1.0;
-    notifyListeners();
+    _safeNotifyListeners();
     _saveTabsState();
   }
 
@@ -552,9 +583,11 @@ class BrowserProvider extends ChangeNotifier {
       if (!supported) return;
       final proxyAddr = tab.resolvedProxyAddress;
       if (proxyAddr != null && proxyAddr.isNotEmpty) {
+        final cleanAddr =
+            proxyAddr.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
         await ProxyController.instance().setProxyOverride(
           settings: ProxySettings(
-            proxyRules: [ProxyRule(url: 'http://$proxyAddr')],
+            proxyRules: [ProxyRule(url: 'http://$cleanAddr')],
           ),
         );
       } else {
@@ -665,10 +698,7 @@ class BrowserProvider extends ChangeNotifier {
   }
 
   void addToHistory(String url, String title) {
-    // Allow welcome.html to be recorded, but exclude other file URLs and about:blank
-    // We allow welcome.html so it's in the history list (for potential internal use)
-    // but we filter it out in the 'history' getter so it's not shown in UI.
-    if ((url.startsWith('file:///') && !url.endsWith('welcome.html')) ||
+    if ((url.startsWith('file:///') && !WelcomeManager.isWelcomeUrl(url)) ||
         url == 'about:blank') {
       return;
     }
@@ -807,26 +837,40 @@ class BrowserProvider extends ChangeNotifier {
       final historyJson = prefs.getStringList('history') ?? [];
 
       _bookmarks.clear();
-      _bookmarks.addAll(bookmarksJson.map((json) {
-        final data = jsonDecode(json);
-        return Bookmark(
-          title: data['title'],
-          url: data['url'],
-          createdAt: DateTime.parse(data['createdAt']),
-        );
-      }));
+      for (final json in bookmarksJson) {
+        try {
+          final data = jsonDecode(json);
+          if (data is Map) {
+            _bookmarks.add(Bookmark(
+              title: data['title']?.toString() ?? '',
+              url: data['url']?.toString() ?? '',
+              createdAt: DateTime.tryParse(data['createdAt']?.toString() ?? '') ??
+                  DateTime.now(),
+            ));
+          }
+        } catch (e) {
+          debugPrint('Skip malformed bookmark entry: $e');
+        }
+      }
 
       _history.clear();
-      _history.addAll(historyJson.map((json) {
-        final data = jsonDecode(json);
-        return HistoryItem(
-          title: data['title'],
-          url: data['url'],
-          visitedAt: DateTime.parse(data['visitedAt']),
-        );
-      }));
+      for (final json in historyJson) {
+        try {
+          final data = jsonDecode(json);
+          if (data is Map) {
+            _history.add(HistoryItem(
+              title: data['title']?.toString() ?? '',
+              url: data['url']?.toString() ?? '',
+              visitedAt: DateTime.tryParse(data['visitedAt']?.toString() ?? '') ??
+                  DateTime.now(),
+            ));
+          }
+        } catch (e) {
+          debugPrint('Skip malformed history entry: $e');
+        }
+      }
       _cleanExpiredHistory();
-      notifyListeners();
+      _safeNotifyListeners();
     } catch (e) {
       debugPrint('Load bookmarks and history error: $e');
     }
@@ -883,44 +927,52 @@ class BrowserProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _saveTabsState() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
+  Future<void> _saveTabsState() {
+    _saveQueue = _saveQueue.then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
 
-      // Ensure we have valid data to save
-      final tabsData = await Future.wait(_tabs.map((tab) async {
-        String url = tab.url;
-        // If url is file path (welcome page), save as about:blank to trigger welcome logic on restore
-        if (url.startsWith('file:///')) {
-          url = 'about:blank';
-        }
+        final tabsData = _tabs.map((tab) {
+          String url = tab.url;
+          if (url.startsWith('file:///')) {
+            url = 'about:blank';
+          }
 
-        return {
-          'url': url,
-          'title': tab.title,
-          'scriptFilePath': tab.scriptFilePath,
-          'noImageMode': tab.noImageMode,
+          return {
+            'url': url,
+            'title': tab.title,
+            'scriptFilePath': tab.scriptFilePath,
+            'customName': tab.customName,
+            'customUserAgent': tab.customUserAgent,
+            'proxyMode': tab.proxyMode,
+            'proxyHost': tab.proxyHost,
+            'proxyPort': tab.proxyPort,
+            'proxyUsername': tab.proxyUsername,
+            'proxyPassword': tab.proxyPassword,
+            'noImageMode': tab.noImageMode,
+          };
+        }).toList();
+
+        final dataToSave = {
+          'tabs': tabsData,
+          'currentIndex': _currentIndex,
+          'isDarkMode': _isDarkMode,
+          'keepScreenOn': _keepScreenOn,
+          'isScriptPanelExpanded': _isScriptPanelExpanded,
+          'searchEngine': _searchEngine,
+          'userAgent': _userAgent,
+          'fontSize': _fontSize,
+          'autoLeaveMode': _autoLeaveMode,
+          'isAdBlockEnabled': _isAdBlockEnabled,
+          'isNoImageMode': _isNoImageMode,
         };
-      }));
 
-      final dataToSave = {
-        'tabs': tabsData,
-        'currentIndex': _currentIndex,
-        'isDarkMode': _isDarkMode,
-        'keepScreenOn': _keepScreenOn,
-        'isScriptPanelExpanded': _isScriptPanelExpanded,
-        'searchEngine': _searchEngine,
-        'userAgent': _userAgent, // Save UserAgent
-        'fontSize': _fontSize, // Save FontSize
-        'autoLeaveMode': _autoLeaveMode,
-        'isAdBlockEnabled': _isAdBlockEnabled,
-        'isNoImageMode': _isNoImageMode,
-      };
-
-      await prefs.setString('last_tabs', jsonEncode(dataToSave));
-    } catch (e) {
-      debugPrint('Save tabs state error: $e');
-    }
+        await prefs.setString('last_tabs', jsonEncode(dataToSave));
+      } catch (e) {
+        debugPrint('Save tabs state error: $e');
+      }
+    });
+    return _saveQueue;
   }
 
   Future<void> _loadSettings() async {
@@ -933,6 +985,7 @@ class BrowserProvider extends ChangeNotifier {
         _isDarkMode = data['isDarkMode'] ?? false;
         _keepScreenOn = data['keepScreenOn'] ?? false;
         _autoLeaveMode = data['autoLeaveMode'] ?? false;
+        _isScriptPanelExpanded = data['isScriptPanelExpanded'] ?? false;
         _isAdBlockEnabled = data['isAdBlockEnabled'] ?? true;
         _isNoImageMode = data['isNoImageMode'] ?? false;
         _searchEngine = data['searchEngine'] ?? 'Baidu';
@@ -1096,14 +1149,16 @@ class BrowserProvider extends ChangeNotifier {
     return UserPreferredContentMode.MOBILE;
   }
 
-  /// 异步获取当前临时缓存大小估算字符串
+  /// 异步获取当前临时缓存大小估算字符串（单条目异常不打断总计）
   Future<String> getCacheSizeString() async {
     try {
       final tempDir = await getTemporaryDirectory();
       if (!await tempDir.exists()) return '0.0 MB';
       int totalBytes = 0;
-      await for (final file
-          in tempDir.list(recursive: true, followLinks: false)) {
+      final stream = tempDir
+          .list(recursive: true, followLinks: false)
+          .handleError((_, __) {});
+      await for (final file in stream) {
         if (file is File) {
           try {
             totalBytes += await file.length();
@@ -1132,18 +1187,16 @@ class BrowserProvider extends ChangeNotifier {
         debugPrint('clearAllCache error: $e');
       }
 
-      // 2. 清理系统临时目录缓存文件
+      // 2. 异步清理系统临时目录缓存文件（容错跳过被占用条目）
       try {
         final tempDir = await getTemporaryDirectory();
         if (await tempDir.exists()) {
-          final entities = tempDir.listSync(recursive: false);
-          for (final entity in entities) {
+          final stream = tempDir
+              .list(recursive: false, followLinks: false)
+              .handleError((_, __) {});
+          await for (final entity in stream) {
             try {
-              if (entity is File) {
-                await entity.delete();
-              } else if (entity is Directory) {
-                await entity.delete(recursive: true);
-              }
+              await entity.delete(recursive: entity is Directory);
             } catch (_) {}
           }
         }
@@ -1151,7 +1204,7 @@ class BrowserProvider extends ChangeNotifier {
         debugPrint('Clear temp dir error: $e');
       }
 
-      notifyListeners();
+      _safeNotifyListeners();
     } catch (e) {
       debugPrint('clearCache failed: $e');
     }

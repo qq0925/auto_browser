@@ -35,12 +35,31 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
   late String _noImageSetting;
   bool _isUpdatingUaProgrammatically = false;
   String? _errorText;
+  late final dynamic _targetTab;
+  bool _hasValidTab = false;
 
   @override
   void initState() {
     super.initState();
     final browser = context.read<BrowserProvider>();
+    if (widget.tabIndex < 0 || widget.tabIndex >= browser.tabs.length) {
+      _targetTab = null;
+      _hasValidTab = false;
+      _nameController = TextEditingController();
+      _proxyMode = '关闭';
+      _proxyHostController = TextEditingController();
+      _proxyPortController = TextEditingController();
+      _proxyUserController = TextEditingController();
+      _proxyPassController = TextEditingController();
+      _noImageSetting = _inheritNoImageKey;
+      _selectedUaMode = _inheritUaKey;
+      _uaTextController =
+          TextEditingController(text: browser.currentUserAgentString);
+      return;
+    }
     final tab = browser.tabs[widget.tabIndex];
+    _targetTab = tab;
+    _hasValidTab = true;
 
     _nameController = TextEditingController(text: tab.customName ?? '');
     _proxyMode = (tab.proxyMode == 'wap代理' || tab.proxyMode == '自定义')
@@ -139,8 +158,18 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
         ? true
         : (_noImageSetting == '关闭' ? false : null);
 
+    if (!_hasValidTab || _targetTab == null) {
+      if (mounted) Navigator.pop(context, false);
+      return;
+    }
+    final latestIndex = browser.tabs.indexOf(_targetTab);
+    if (latestIndex == -1) {
+      if (mounted) Navigator.pop(context, false);
+      return;
+    }
+
     await browser.updateTabCustomSettings(
-      widget.tabIndex,
+      latestIndex,
       _nameController.text,
       finalUa,
       proxyMode: _proxyMode,

@@ -33,6 +33,25 @@ class ScriptExecutor {
 
   ScriptExecutor({this.defaultStepTimeout = const Duration(seconds: 5)});
 
+  /// 可中断分段等待：支持停止时 100ms 内快速退出长延时
+  Future<bool> _delayInterruptible(
+    int totalMs, {
+    bool Function()? isCancelled,
+  }) async {
+    if (totalMs <= 0) return !(isCancelled?.call() ?? false);
+    if (isCancelled == null) {
+      await Future.delayed(Duration(milliseconds: totalMs));
+      return true;
+    }
+    final stopwatch = Stopwatch()..start();
+    while (stopwatch.elapsedMilliseconds < totalMs) {
+      if (isCancelled()) return false;
+      final remain = totalMs - stopwatch.elapsedMilliseconds;
+      await Future.delayed(Duration(milliseconds: min(100, remain)));
+    }
+    return !isCancelled();
+  }
+
   // Execute a script on the given controller
   Future<bool> execute(InAppWebViewController? controller, Script script,
       {int executionDelay = 1000,
@@ -51,15 +70,21 @@ class ScriptExecutor {
       bool Function()? isEgretGameTab,
       VoidCallback? onEgretDetected,
       void Function(bool didExecuteAction)? onActionExecuted,
+      bool Function()? isCancelled,
       List<Script>? scripts,
       Map<String, String>? variables}) async {
     if (!script.isEnabled) return false;
+    if (isCancelled?.call() ?? false) return false;
 
     // 动态解析脚本参数中的变量 (${varName})
     final resolvedScript = _resolveVariables(script, variables);
 
-    // 将变量注入至当前页面的 window._auokVars
-    if (controller != null && variables != null && variables.isNotEmpty) {
+    // 仅在可能读取 JS 全局变量表的脚本类型（自定义JS）下注入 window._auokVars，降低极速循环 IPC 开销
+    if (controller != null &&
+        variables != null &&
+        variables.isNotEmpty &&
+        (resolvedScript.type == '自定义JS' ||
+            (resolvedScript.params['js内容']?.toString().isNotEmpty ?? false))) {
       try {
         final varsJson = jsonEncode(variables);
         await controller.evaluateJavascript(
@@ -74,6 +99,7 @@ class ScriptExecutor {
     String? lastStepMessage;
 
     for (var i = 0; i < repeatCount; i++) {
+      if (isCancelled?.call() ?? false) return false;
       lastStepSkipped = false;
       triggeredFlowControl = false;
       lastStepMessage = null;
@@ -110,7 +136,9 @@ class ScriptExecutor {
       if (hasExplicitStepDelay && explicitStepDelay > 0) {
         onStatusChanged?.call(
             ScriptStatus.waiting, '等待延迟 ${explicitStepDelay}ms...', 0.0);
-        await Future.delayed(Duration(milliseconds: explicitStepDelay));
+        final ok = await _delayInterruptible(explicitStepDelay,
+            isCancelled: isCancelled);
+        if (!ok) return false;
         onStatusChanged?.call(
             ScriptStatus.waiting, '等待延迟 ${explicitStepDelay}ms...', 1.0);
       }
@@ -195,6 +223,7 @@ class ScriptExecutor {
           isEgretGameTab: isEgretGameTab,
           onEgretDetected: onEgretDetected,
           onActionExecuted: onActionExecuted,
+          isCancelled: isCancelled,
         ).timeout(timeoutDuration + const Duration(milliseconds: 200));
         result = stepResult.success;
         lastStepTriggeredNav = stepResult.isNavTrigger;
@@ -308,7 +337,9 @@ class ScriptExecutor {
         if (executionDelay > 0) {
           onStatusChanged?.call(
               ScriptStatus.waiting, '等待延迟 ${executionDelay}ms...', 0.0);
-          await Future.delayed(Duration(milliseconds: executionDelay));
+          final ok = await _delayInterruptible(executionDelay,
+              isCancelled: isCancelled);
+          if (!ok) return false;
           onStatusChanged?.call(
               ScriptStatus.waiting, '等待延迟 ${executionDelay}ms...', 1.0);
         } else if (!needWaitAfter &&
@@ -362,6 +393,7 @@ class ScriptExecutor {
     bool Function()? isEgretGameTab,
     VoidCallback? onEgretDetected,
     void Function(bool didExecuteAction)? onActionExecuted,
+    bool Function()? isCancelled,
   }) async {
     const nonControllerTypes = {
       "控制脚本开关",
@@ -384,25 +416,30 @@ class ScriptExecutor {
       case "点击文字":
         return await _executeClickScript(controller!, script,
             onStatusChanged: onStatusChanged,
-            onEgretDetected: onEgretDetected);
+            onEgretDetected: onEgretDetected,
+            isCancelled: isCancelled);
       case "输入框提交":
-        final ok = await _executeFormSubmit(controller!, script);
+        final ok = await _executeFormSubmit(controller!, script,
+            isCancelled: isCancelled);
         return _StepExecutionResult(success: ok, isNavTrigger: ok);
       case "间隔时间":
         final ok = await _executeIntervalScript(
-            controller!, script, onStatusChanged);
+            controller!, script, onStatusChanged,
+            isCancelled: isCancelled);
         return _StepExecutionResult(success: ok);
       case "自定义JS":
         final ok = await _executeCustomJs(controller!, script,
             isEgretGameTab: isEgretGameTab,
-            onStatusChanged: onStatusChanged);
+            onStatusChanged: onStatusChanged,
+            isCancelled: isCancelled);
         return _StepExecutionResult(success: ok);
       case "进入网址":
         final ok = await _executeNavigate(controller!, script);
         return _StepExecutionResult(success: ok, isNavTrigger: ok);
       case "点击图片":
         return await _executeClickImage(controller!, script,
-            onStatusChanged: onStatusChanged);
+            onStatusChanged: onStatusChanged,
+            isCancelled: isCancelled);
       case "刷新网页":
         await controller!.reload();
         return const _StepExecutionResult(success: true, isNavTrigger: true);
@@ -556,12 +593,14 @@ class ScriptExecutor {
       case "等待文字出现":
         final ok = await _executeWaitForText(
             controller!, script, onStatusChanged,
-            isEgretGameTab: isEgretGameTab);
+            isEgretGameTab: isEgretGameTab,
+            isCancelled: isCancelled);
         return _StepExecutionResult(success: ok);
 
       case "提取文字":
         final ok = await _executeExtractText(controller!, script, onStatusChanged,
-            variables: variables);
+            variables: variables,
+            isCancelled: isCancelled);
         return _StepExecutionResult(success: ok);
 
       case "设置Cookie":
@@ -671,7 +710,8 @@ class ScriptExecutor {
       InAppWebViewController controller,
       Script script,
       Function(ScriptStatus status, String? message, double? progress)?
-          onStatusChanged) async {
+          onStatusChanged,
+      {bool Function()? isCancelled}) async {
     final params = script.params;
     final h = params['时间间隔-小时'] ?? 0;
     final m = params['时间间隔-分钟'] ?? 0;
@@ -681,9 +721,11 @@ class ScriptExecutor {
     if (totalSeconds <= 0) return true;
 
     for (var i = totalSeconds; i > 0; i--) {
+      if (isCancelled?.call() ?? false) return false;
       double progress = 1.0 - (i / totalSeconds);
       onStatusChanged?.call(ScriptStatus.waiting, '等待延迟 ${i}s', progress);
-      await Future.delayed(const Duration(seconds: 1));
+      final ok = await _delayInterruptible(1000, isCancelled: isCancelled);
+      if (!ok) return false;
     }
     onStatusChanged?.call(ScriptStatus.waiting, '等待延迟 0s', 1.0);
 
@@ -723,14 +765,17 @@ class ScriptExecutor {
   Future<bool> _pollUntilSuccess(
     Future<bool> Function() action, {
     Duration timeout = const Duration(milliseconds: 5000),
+    bool Function()? isCancelled,
   }) async {
     final stopwatch = Stopwatch()..start();
     int attempts = 0;
     while (true) {
+      if (isCancelled?.call() ?? false) return false;
       try {
         final success = await action();
         if (success) return true;
       } catch (_) {}
+      if (isCancelled?.call() ?? false) return false;
       final remainingMs =
           timeout.inMilliseconds - stopwatch.elapsedMilliseconds;
       if (remainingMs <= 0) break;
@@ -1369,7 +1414,8 @@ class ScriptExecutor {
       InAppWebViewController controller, Script script,
       {Function(ScriptStatus status, String? message, double? progress)?
           onStatusChanged,
-      VoidCallback? onEgretDetected}) async {
+      VoidCallback? onEgretDetected,
+      bool Function()? isCancelled}) async {
     final params = script.getClickParams();
     final clickText = params['点击文本'] ?? '';
     final skipWhenNotFound = params['未找到时跳过'] as bool? ?? true;
@@ -1449,12 +1495,14 @@ class ScriptExecutor {
       return false;
     }
 
-    bool success = await _pollUntilSuccess(attemptOnce, timeout: timeout);
+    bool success = await _pollUntilSuccess(attemptOnce,
+        timeout: timeout, isCancelled: isCancelled);
 
     // 若因网页刚发起跳转尚未解析出 document.body (dom_loading) 而未命中，短窗微等待至 body 解析就绪，避免误判"未找到目标"
     if (!success && lastFailureReason == 'dom_loading') {
       final domWaitWatch = Stopwatch()..start();
       while (domWaitWatch.elapsedMilliseconds < 2500) {
+        if (isCancelled?.call() ?? false) break;
         await Future.delayed(const Duration(milliseconds: 12));
         lastFailureReason = null;
         if (await attemptOnce()) {
@@ -1675,7 +1723,8 @@ class ScriptExecutor {
   }
 
   Future<bool> _executeFormSubmit(
-      InAppWebViewController controller, Script script) async {
+      InAppWebViewController controller, Script script,
+      {bool Function()? isCancelled}) async {
     final params = script.params;
     if (params.isEmpty) return false;
 
@@ -1690,14 +1739,15 @@ class ScriptExecutor {
       final result = await controller.evaluateJavascript(source: jsSource);
 
       return result.toString() == 'true';
-    }, timeout: _getStepTimeout(script));
+    }, timeout: _getStepTimeout(script), isCancelled: isCancelled);
   }
 
   Future<bool> _executeCustomJs(
       InAppWebViewController controller, Script script,
       {bool Function()? isEgretGameTab,
       Function(ScriptStatus status, String? message, double? progress)?
-          onStatusChanged}) async {
+          onStatusChanged,
+      bool Function()? isCancelled}) async {
     final jsContent = script.params['js内容'] ?? script.params['代码'] ?? '';
     if (jsContent.isEmpty) return true; // 空脚本视为成功
 
@@ -1757,7 +1807,7 @@ class ScriptExecutor {
         lastErrorMsg = e.toString();
         return false;
       }
-    }, timeout: timeout);
+    }, timeout: timeout, isCancelled: isCancelled);
 
     if (success) {
       onStatusChanged?.call(ScriptStatus.success, 'JS执行完成: $lastSuccessInfo', null);
@@ -2140,19 +2190,9 @@ class ScriptExecutor {
   }
 
   String _normalizeUrl(String input) {
-    var url = input.trim();
-    if (url.isEmpty) return '';
-    final lower = url.toLowerCase();
-    if (lower.startsWith('http://') ||
-        lower.startsWith('https://') ||
-        lower.startsWith('file://') ||
-        lower.startsWith('about:') ||
-        lower.startsWith('javascript:') ||
-        lower.startsWith('data:') ||
-        lower.startsWith('blob:')) {
-      return url;
-    }
-    return 'http://$url';
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) return '';
+    return BrowserProvider.normalizeUrl(trimmed);
   }
 
   Future<bool> _executeNavigate(
@@ -2173,7 +2213,8 @@ class ScriptExecutor {
   Future<_StepExecutionResult> _executeClickImage(
       InAppWebViewController controller, Script script,
       {Function(ScriptStatus status, String? message, double? progress)?
-          onStatusChanged}) async {
+          onStatusChanged,
+      bool Function()? isCancelled}) async {
     final imageSrc = script.params['图片地址'] as String? ?? '';
     final multipleSelection = script.params['多个筛选'] as int? ?? 1;
     final afterText = script.params['在此之后'] as String? ?? '';
@@ -2315,7 +2356,7 @@ class ScriptExecutor {
         }
       } catch (_) {}
       return false;
-    }, timeout: _getElementWaitTimeout(script));
+    }, timeout: _getElementWaitTimeout(script), isCancelled: isCancelled);
 
     if (success) {
       return _StepExecutionResult(
@@ -2848,33 +2889,35 @@ class ScriptExecutor {
           Provider.of<ScriptProvider>(context, listen: false);
 
       // Create new tab
+      final prevCount = browserProvider.tabs.length;
       await browserProvider.addTab(
         initialUrl: url,
         customName: windowName,
         customUserAgent: windowUa,
       );
 
-      // If script path is provided, load it into the new tab
-      if (scriptPath != null && scriptPath.isNotEmpty) {
+      // 获取刚刚创建的目标标签页并统一通过 importScriptToTab 解析剥离全局设置与注入配置
+      if (scriptPath != null &&
+          scriptPath.isNotEmpty &&
+          browserProvider.tabs.length > prevCount) {
         final newTab = browserProvider.tabs.last;
         final file = File(scriptPath);
         if (await file.exists()) {
           final content = await file.readAsString();
-          final jsonList = jsonDecode(content) as List;
-          final newScripts =
-              jsonList.map((e) => Script.fromUserMap(e)).toList();
-          newTab.scripts = newScripts;
-          newTab.scriptFilePath = scriptPath;
+          scriptProvider.importScriptToTab(content, newTab, scriptPath);
 
           if (executeImmediately) {
-            // 异步轮询等待新标签页 WebView 初始化完毕，最长等待 10 秒
+            // 异步轮询等待新标签页 WebView 初始化完毕，最长等待 10 秒；若标签已被关闭则中止
             () async {
               int attempts = 0;
-              while (newTab.controller == null && attempts < 50) {
+              while (newTab.controller == null &&
+                  attempts < 50 &&
+                  browserProvider.tabs.contains(newTab)) {
                 await Future.delayed(const Duration(milliseconds: 200));
                 attempts++;
               }
-              if (newTab.controller != null) {
+              if (newTab.controller != null &&
+                  browserProvider.tabs.contains(newTab)) {
                 final targetIndex = browserProvider.tabs.indexOf(newTab);
                 if (targetIndex != -1) {
                   scriptProvider.startExecution(
@@ -3024,7 +3067,8 @@ class ScriptExecutor {
       Script script,
       Function(ScriptStatus status, String? message, double? progress)?
           onStatusChanged,
-      {bool Function()? isEgretGameTab}) async {
+      {bool Function()? isEgretGameTab,
+      bool Function()? isCancelled}) async {
     final params = script.params;
     final targetText = params['出现文字'] as String? ?? '';
     final timeoutDuration = _getStepTimeout(script, defaultMs: 10000);
@@ -3065,6 +3109,7 @@ class ScriptExecutor {
     ''';
 
     while (stopwatch.elapsedMilliseconds < totalMs) {
+      if (isCancelled?.call() ?? false) return false;
       final elapsedSec = stopwatch.elapsedMilliseconds ~/ 1000;
       if (elapsedSec != lastReportSec) {
         lastReportSec = elapsedSec;
@@ -3080,6 +3125,7 @@ class ScriptExecutor {
         }
       } catch (_) {}
 
+      if (isCancelled?.call() ?? false) return false;
       // 极速微轮询：前 500ms 每 40ms 检测一次，之后每 120ms 检测一次，文字就绪毫秒级秒过
       final delay = stopwatch.elapsedMilliseconds < 500 ? 40 : 120;
       await Future.delayed(Duration(milliseconds: delay));
@@ -3178,7 +3224,8 @@ class ScriptExecutor {
       Script script,
       Function(ScriptStatus status, String? message, double? progress)?
           onStatusChanged,
-      {Map<String, String>? variables}) async {
+      {Map<String, String>? variables,
+      bool Function()? isCancelled}) async {
     final params = script.params;
     final extractMode = (params['提取方式'] as String? ?? '元素选择器').trim();
     final regexPattern = (params['正则预处理'] as String? ?? '').trim();
@@ -3239,7 +3286,7 @@ class ScriptExecutor {
         } catch (_) {
           return false;
         }
-      }, timeout: timeout);
+      }, timeout: timeout, isCancelled: isCancelled);
     } else {
       final selector = params['CSS选择器'] as String? ?? '';
       final attribute =
@@ -3287,7 +3334,7 @@ class ScriptExecutor {
         } catch (_) {
           return false;
         }
-      }, timeout: timeout);
+      }, timeout: timeout, isCancelled: isCancelled);
     }
 
     if (success && extractedValue != null) {

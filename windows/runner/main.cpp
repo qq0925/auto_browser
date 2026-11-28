@@ -126,6 +126,20 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     // DPI scaling
     POINT pt = {frame_x, frame_y};
     HMONITOR monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfo(monitor, &mi)) {
+      const RECT& rc = mi.rcWork;
+      if (frame_w < 320) frame_w = kDefaultWidth;
+      if (frame_h < 240) frame_h = kDefaultHeight;
+      if (frame_x + frame_w <= rc.left + 80 ||
+          frame_x >= rc.right - 80 ||
+          frame_y < rc.top ||
+          frame_y >= rc.bottom - 60) {
+        frame_x = rc.left + (rc.right - rc.left - frame_w) / 2;
+        frame_y = rc.top + (rc.bottom - rc.top - frame_h) / 2;
+      }
+    }
     UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
     double scale = dpi / 96.0;
 
@@ -180,11 +194,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   while (::GetMessage(&msg, nullptr, 0, 0)) {
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
-  }
-
-  // Save window position before exit
-  if (g_main_window) {
-    SaveWindowPosition(g_main_window);
   }
 
   ::CoUninitialize();

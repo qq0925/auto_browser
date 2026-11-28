@@ -24,14 +24,23 @@ class WelcomeManager {
   static String? _lastPage2Html;
   static const Duration _memoryCacheTtl = Duration(seconds: 3);
 
-  /// 统一判断某个 URL 是否属于起始页（含空白页、welcome.html 与 welcome_2.html）
+  /// 统一判断某个 URL 是否属于起始页（含空白页与本地/官方起始页，避免误匹配外部站点同名路径）
   static bool isWelcomeUrl(String? url) {
     if (url == null || url.isEmpty) return true;
-    return url == 'about:blank' ||
-        url == 'file:///welcome.html' ||
-        url == 'file:///welcome_2.html' ||
-        url.endsWith('welcome.html') ||
-        url.endsWith('welcome_2.html');
+    final trimmed = url.trim();
+    if (trimmed == 'about:blank' ||
+        trimmed == 'file:///welcome.html' ||
+        trimmed == 'file:///welcome_2.html') {
+      return true;
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    final path = uri.path.toLowerCase();
+    final isWelcomeFile =
+        path == '/welcome.html' || path == '/welcome_2.html' ||
+        path == 'welcome.html' || path == 'welcome_2.html';
+    if (!isWelcomeFile) return false;
+    return uri.scheme == 'file' || uri.host.toLowerCase() == 'test.txsj.ink';
   }
 
   /// 清空内存短时缓存（供测试或强制刷新使用）
@@ -51,7 +60,7 @@ class WelcomeManager {
     try {
       final response = await http.get(Uri.parse(url)).timeout(timeout);
       if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
-        final content = utf8.decode(response.bodyBytes);
+        final content = utf8.decode(response.bodyBytes, allowMalformed: true);
         await _saveToLocal(localFilename, content);
         return content;
       }
@@ -681,7 +690,7 @@ class WelcomeManager {
 
     try {
       var observer = new MutationObserver(syncAllHostStyles);
-      observer.observe(document.documentElement, { childList: true, subtree: true });
+      observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
     } catch (_) {}
 
     // 注入两屏 HTML 并定位到初始屏

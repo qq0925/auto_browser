@@ -293,13 +293,13 @@
   <div class="container">
     <!-- Hero Banner -->
     <header class="hero">
-      <div class="hero-badge">⚡ Auok 自动化引擎官方使用教程 · v1.1.18</div>
+      <div class="hero-badge">⚡ Auok 自动化引擎官方使用教程 · v1.1.23+31</div>
       <h1>掌握浏览器自动化脚本的力量</h1>
-      <p>无需繁琐的编程基础，通过可视化录制与 25+ 种强大动作模块，轻松实现自动签到、表单批量提交、网页巡检与智能流程编排。</p>
+      <p>无需繁琐的编程基础，通过可视化录制与 24 种精选动作模块，结合极速模式、无图模式与多标签并发隔离，轻松实现自动签到、表单批量提交、网页巡检与智能流程编排。</p>
       <div class="hero-actions">
         <a href="test_page.html" class="btn btn-primary">进入交互式测试基准页 ↗</a>
         <a href="#quickstart" class="btn btn-glass">快速入门指南</a>
-        <a href="#script-types" class="btn btn-glass">25+ 脚本参考速查</a>
+        <a href="#script-types" class="btn btn-glass">24 种脚本参考速查</a>
       </div>
     </header>
 
@@ -312,8 +312,8 @@
       <div class="card-grid">
         <div class="card">
           <div class="card-icon">🎯</div>
-          <h3>按标签页隔离运行</h3>
-          <p>每个浏览器标签页拥有自己独立的脚本执行上下文与状态队列，支持多标签页并发运行不同任务，互不干扰。</p>
+          <h3>按标签页隔离并发运行</h3>
+          <p>每个浏览器标签页拥有独立脚本队列、运行时参数、动态变量字典与子脚本调用栈，支持多标签并发挂机，互不串扰；运行或暂停期间自动锁定结构编辑防止误改。</p>
         </div>
         <div class="card">
           <div class="card-icon">⚡</div>
@@ -322,13 +322,13 @@
         </div>
         <div class="card">
           <div class="card-icon">🚀</div>
-          <h3>双运行模式：极速 / 稳定</h3>
-          <p>在全局设置中可自由切换<strong>极速（默认）</strong>与<strong>稳定</strong>模式，并实时显示在右侧面板、多窗口简报与悬浮胶囊中。极速模式按延迟直接推进，不等整页子资源；稳定模式会完整等待页面与 DOM 就绪。</p>
+          <h3>极速 / 稳定模式 + 无图模式</h3>
+          <p>全局支持切换<strong>极速（默认）</strong>与<strong>稳定</strong>模式；支持<strong>无图模式</strong>（全局或单窗口独立覆盖），阻止图片加载以大幅省流量、降内存并加快文字页/挂机渲染速度。</p>
         </div>
         <div class="card">
           <div class="card-icon">🛡️</div>
-          <h3>自动游戏探测与超时熔断</h3>
-          <p>普通网页保持极致轻量且无额外动画光圈；打开含白鹭（Egret）/ Canvas 画布的页面时自动识别并按需挂载游戏探针。支持自定义毫秒级超时与未找到跳过策略，防止任务卡死。</p>
+          <h3>自动游戏探测与防卡死兜底</h3>
+          <p>普通网页保持极致轻量且无额外动画光圈；打开含白鹭（Egret）/ Canvas 画布的页面自动按需挂载游戏探针。支持「未找到时跳过」与默认轮询兜底，防止流程卡死。</p>
         </div>
       </div>
     </section>
@@ -418,11 +418,11 @@
       </div>
     </section>
 
-    <!-- 4. 25+ 脚本类型参考手册 -->
+    <!-- 4. 24 种脚本类型参考手册 -->
     <section id="script-types">
       <div class="section-header">
         <div class="section-num">4</div>
-        <h2 class="section-title">25+ 脚本动作类型完全速查手册</h2>
+        <h2 class="section-title">24 种脚本动作类型完全速查手册</h2>
       </div>
       <div class="card">
         <div class="table-box">
@@ -438,72 +438,82 @@
               <tr>
                 <td><span class="tag tag-blue">页面动作</span></td>
                 <td><strong>点击文字</strong></td>
-                <td>在网页中仿真点击匹配文本，支持留空点击任意链接、分号 <code>;</code>/<code>；</code> 多词及前后位置过滤。普通网页走零回流快速通道；若页面为 HTML5 Canvas（如白鹭 Egret 引擎），标签页自动按需启用虚拟节点穿透，派发 touchTap 与物理触控事件！</td>
-              </tr>
-              <tr>
-                <td><span class="tag tag-purple">脚本控制</span></td>
-                <td><strong>自定义JS</strong></td>
-                <td>执行任意 JavaScript 脚本。<strong>全新双模编辑器</strong>：不仅支持选择本地 <code>.js</code> 文件，更支持<strong>大文本框直接编写与剪贴板一键粘贴</strong>，内置常用代码片段，全局提供 <code>window.clickVirtual("测试节点")</code> 虚拟触控测试函数。</td>
+                <td>在网页中仿真点击匹配文本，支持留空点击任意链接、分号 <code>;</code>/<code>；</code> 多词及前后位置过滤。普通网页走零回流快速通道；若页面为 HTML5 Canvas（如白鹭 Egret 引擎），标签页自动按需启用虚拟节点穿透，派发 touchTap 与物理触控事件。</td>
               </tr>
               <tr>
                 <td><span class="tag tag-blue">页面动作</span></td>
-                <td><strong>点击图片</strong></td>
-                <td>根据图片 src 关键词定位并点击图片。支持在此之前/之后、多个筛选。</td>
-              </tr>
-              <tr>
-                <td><span class="tag tag-blue">页面动作</span></td>
-                <td><strong>滑动页面</strong></td>
-                <td>模拟用户向上、向下或向指定元素平滑滚动，触发网页下拉懒加载。</td>
-              </tr>
-              <tr>
-                <td><span class="tag tag-green">数据管理</span></td>
                 <td><strong>输入框提交</strong></td>
                 <td>快速填充指定表单字段，支持正则占位符生成、<code>Enter键提交</code> 与「输入空以当前值提交」直接保留当前选中项提交。</td>
               </tr>
               <tr>
+                <td><span class="tag tag-blue">页面动作</span></td>
+                <td><strong>点击图片</strong></td>
+                <td>根据图片 src / alt 关键词定位并点击图片，支持在此之前/之后、多个筛选。</td>
+              </tr>
+              <tr>
+                <td><span class="tag tag-blue">网页导航</span></td>
+                <td><strong>进入网址 / 刷新 / 后退 / 前进</strong></td>
+                <td>跳转到指定 URL（支持变量插值 <code>${var}</code>），或执行刷新、后退、前进导航动作。</td>
+              </tr>
+              <tr>
+                <td><span class="tag tag-blue">网页导航</span></td>
+                <td><strong>新建窗口并执行脚本</strong></td>
+                <td>后台或前台新开标签页访问目标网址，并自动加载运行指定的 <code>.json</code>/<code>.zds</code> 脚本集实现多开调度。</td>
+              </tr>
+              <tr>
+                <td><span class="tag tag-purple">脚本控制</span></td>
+                <td><strong>自定义JS</strong></td>
+                <td>支持选择本地 <code>.js</code> 文件或文本框直接编写，内置常用代码片段，支持 <code>window._auokVars</code> 读取动态变量与 <code>window.clickVirtual("节点")</code> 虚拟触控。</td>
+              </tr>
+              <tr>
                 <td><span class="tag tag-green">数据管理</span></td>
                 <td><strong>提取文字</strong></td>
-                <td>提取页面指定元素文本或属性，自动存入跨步骤变量（如 <code>${orderId}</code>）。</td>
+                <td>提取页面指定元素文本或属性，自动存入当前标签独立变量（如 <code>${orderId}</code>）供后续步骤复用。</td>
               </tr>
               <tr>
                 <td><span class="tag tag-green">数据管理</span></td>
                 <td><strong>设置Cookie / 清除Cookie</strong></td>
-                <td>一键切换账号身份 Cookie 档案，支持自动刷新页面载入登录态。</td>
+                <td>一键写入、切换账号 Cookie 档案或清理当前域 Cookie，支持自动刷新载入登录态。</td>
+              </tr>
+              <tr>
+                <td><span class="tag tag-purple">脚本控制</span></td>
+                <td><strong>间隔时间 / 延时脚本</strong></td>
+                <td>在步骤间执行可中断等待（支持毫秒/秒/分/时），或等待指定间隔后触发调用关联子脚本。</td>
               </tr>
               <tr>
                 <td><span class="tag tag-purple">脚本控制</span></td>
                 <td><strong>跳转脚本</strong></td>
-                <td>跳转至当前脚本集的任意指定序号（如跳转至第 1 步实现循环监控）。</td>
+                <td>跳转至当前脚本集的任意指定序号（如跳回第 1 步实现循环监控）。</td>
               </tr>
               <tr>
                 <td><span class="tag tag-purple">脚本控制</span></td>
                 <td><strong>控制脚本开关</strong></td>
-                <td>动态将列表中某些步骤启用、禁用或反相（支持逗号或空格分隔如 <code>1, 3, 5</code>）。</td>
+                <td>动态将列表中某些步骤启用、禁用或反相（支持逗号、中文逗号、分号或空格分隔如 <code>1, 3, 5</code>）。</td>
               </tr>
               <tr>
                 <td><span class="tag tag-purple">脚本控制</span></td>
                 <td><strong>执行本地脚本集 / 脚本替换</strong></td>
-                <td>将其他已保存的 <code>.json</code> 脚本集作为子函数调用，或完全替换当前脚本。</td>
+                <td>将已保存脚本集压栈作为子程序调用（结束自动恢复父脚本配置），或完全替换为目标脚本集继续执行。</td>
+              </tr>
+              <tr>
+                <td><span class="tag tag-purple">脚本控制</span></td>
+                <td><strong>脚本暂停 / 脚本停止 / 通知栏提醒</strong></td>
+                <td>满足条件时自动暂停/终止当前标签脚本运行，或发送本地通知提醒（支持动态变量）。</td>
               </tr>
               <tr>
                 <td><span class="tag tag-amber">逻辑判断</span></td>
                 <td><strong>逻辑脚本-出现文字</strong></td>
-                <td>判断页面指定范围内是否出现目标文字，并通过可视化<strong>子弹窗</strong>直接配置「出现 / 未出现」两个分支要执行的子动作。</td>
+                <td>判断页面指定范围内是否出现目标文字，并通过可视化<strong>嵌套子弹窗</strong>直接配置「出现 / 未出现」分支动作。</td>
               </tr>
               <tr>
                 <td><span class="tag tag-amber">逻辑判断</span></td>
                 <td><strong>逻辑脚本-时间对比</strong></td>
-                <td>按设定时刻比较当前时间（支持 <code>yyyy-MM-dd HH:mm:ss</code>、<code>HH:mm:ss</code> 默认今天、及相对偏移 <code>+02:00:00</code>），通过<strong>子弹窗</strong>分流执行前后分支。</td>
+                <td>按设定时刻比较当前时间（支持 <code>yyyy-MM-dd HH:mm:ss</code>、<code>HH:mm:ss</code> 及相对偏移 <code>+02:00:00</code>），通过<strong>子弹窗</strong>分流执行。</td>
               </tr>
               <tr>
                 <td><span class="tag tag-amber">逻辑判断</span></td>
                 <td><strong>逻辑脚本-数值对比</strong></td>
-                <td>提取页面指定区域数字并与目标值对比（&gt;、&lt;、=、&gt;=、&lt;=），同样支持<strong>子弹窗</strong>配置满足与不满足分支（已替代旧版「数值对比-点击文字」）。</td>
-              </tr>
-              <tr>
-                <td><span class="tag tag-amber">逻辑判断</span></td>
-                <td><strong>等待文字出现</strong></td>
-                <td>轮询等待异步加载的文字（如“支付成功”、“加载完毕”），超时可控（统一为 <code>ms</code> 毫秒）。</td>
+                <td>提取页面指定区域数字并与目标值对比（&gt;、&lt;、=、&gt;=、&lt;=），同样支持<strong>子弹窗</strong>配置满足与不满足分支。</td>
               </tr>
             </tbody>
           </table>
@@ -550,12 +560,12 @@
         <div class="card">
           <div class="card-icon">🔁</div>
           <h3>2. 单步循环次数与多窗口独立设置</h3>
-          <p>长按脚本列表中的任意条目，在「在前插入新脚本」下方可直接单独修改该步骤的<strong>循环次数</strong>；长按标签页列表中的窗口，可单独配置窗口名称、代理与浏览器标识（UA，默认继承全局）。</p>
+          <p>长按脚本列表中的任意条目，在「在前插入新脚本」下方可单独修改该步骤的<strong>循环次数</strong>；长按标签页中的窗口，可单独设置窗口名称、代理服务器、浏览器标识（UA）及单窗口<strong>无图模式</strong>。</p>
         </div>
         <div class="card">
           <div class="card-icon">🔄</div>
-          <h3>3. 动态轮询巧用【跳转脚本】与【等待文字】</h3>
-          <p>若需循环监控某个状态，可在末尾放置【跳转脚本】跳回步骤 1；对于必须等特定结果才推进的跨页场景，紧跟一个【等待文字出现】即可精准同步。</p>
+          <h3>3. 历史直达与逻辑分支巡检</h3>
+          <p>点击顶部地址栏后下方可直接点选<strong>最近 10 条历史记录</strong>并支持关键字实时过滤；如需循环监控状态变化，可在末尾配合【跳转脚本】与【逻辑脚本-出现文字】实现高效分支轮询。</p>
         </div>
         <div class="card" style="border-color: rgba(16, 185, 129, 0.4);">
           <div class="card-icon">🎨</div>

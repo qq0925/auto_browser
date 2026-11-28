@@ -298,6 +298,8 @@ void main() {
       expect(scriptProvider.executionMode, '极速');
       tab.isExecutingScript = true;
       expect(tab.executionStatusSummary, contains('模式:极速'));
+      // 恢复非执行态后再打开全局设置弹窗切换模式（执行态锁定保护会拦截修改）
+      tab.isExecutingScript = false;
 
       await tester.pumpWidget(
         ChangeNotifierProvider.value(
@@ -343,7 +345,9 @@ void main() {
 
       expect(scriptProvider.executionMode, '稳定');
       expect(tab.executionMode, '稳定');
+      tab.isExecutingScript = true;
       expect(tab.executionStatusSummary, contains('模式:稳定'));
+      tab.isExecutingScript = false;
       expect(find.text('稳定'), findsOneWidget);
 
       // 导出与重新导入闭环保留「模式」字段
