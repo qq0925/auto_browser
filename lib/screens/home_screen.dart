@@ -24,6 +24,7 @@ import '../utils/file_manager.dart';
 
 import 'package:permission_handler/permission_handler.dart';
 import '../widgets/url_search_overlay.dart';
+import '../widgets/long_screenshot_dialog.dart';
 import '../widgets/page_info_dialog.dart';
 import '../widgets/bottom_grid_menu.dart';
 import '../widgets/bookmarks_history_dialog.dart';
@@ -35,6 +36,9 @@ import '../widgets/cookie_manager_dialog.dart';
 import '../widgets/floating_capsule.dart';
 import '../widgets/splash_screen_view.dart';
 import '../utils/welcome_manager.dart';
+import '../services/element_picker_service.dart';
+import '../services/media_sniffer_service.dart';
+import '../theme/app_dialog_theme.dart';
 
 class BrowserHomePage extends StatefulWidget {
   const BrowserHomePage({super.key});
@@ -49,6 +53,13 @@ class _BrowserHomePageState extends State<BrowserHomePage>
   bool _showSplashOverlay = true;
   BrowserProvider? _observedBrowserProvider;
 
+  // 页内查找与网页元素拾取状态
+  bool _isFindBarVisible = false;
+  final TextEditingController _findController = TextEditingController();
+  int _findTotal = 0;
+  int _findCurrentIndex = 0;
+  bool _isPickingElement = false;
+
   @override
   void initState() {
     super.initState();
@@ -61,6 +72,8 @@ class _BrowserHomePageState extends State<BrowserHomePage>
   void dispose() {
     _observedBrowserProvider?.removeListener(_onProviderInitialized);
     _observedBrowserProvider = null;
+    ElementPickerService.onPicked = null;
+    _findController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -545,6 +558,422 @@ class _BrowserHomePageState extends State<BrowserHomePage>
 
   DateTime? _lastBackPressTime;
 
+  void _openInPageFindBar() {
+    final bp = context.read<BrowserProvider>();
+    if (bp.currentTab?.controller == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('当前页面暂不支持查找')),
+      );
+      return;
+    }
+    setState(() => _isFindBarVisible = true);
+    if (_findController.text.trim().isNotEmpty) {
+      _runInPageFind(_findController.text);
+    }
+  }
+
+  Future<void> _closeInPageFindBar() async {
+    final ctrl = context.read<BrowserProvider>().currentTab?.controller;
+    if (ctrl != null) {
+      await InPageFindService.clearHighlights(ctrl);
+    }
+    if (mounted) {
+      setState(() {
+        _isFindBarVisible = false;
+        _findTotal = 0;
+        _findCurrentIndex = 0;
+      });
+    }
+  }
+
+  Future<void> _runInPageFind(String query) async {
+    final ctrl = context.read<BrowserProvider>().currentTab?.controller;
+    if (ctrl == null) return;
+    final res = await InPageFindService.findAll(ctrl, query);
+    if (mounted) {
+      setState(() {
+        _findTotal = res.total;
+        _findCurrentIndex = res.currentIndex;
+      });
+    }
+  }
+
+  Future<void> _stepInPageFind({required bool forward}) async {
+    final ctrl = context.read<BrowserProvider>().currentTab?.controller;
+    if (ctrl == null) return;
+    final res = await InPageFindService.stepMatch(ctrl, forward: forward);
+    if (mounted) {
+      setState(() {
+        _findTotal = res.total;
+        _findCurrentIndex = res.currentIndex;
+      });
+    }
+  }
+
+  Future<void> _startElementPickerMode() async {
+    final bp = context.read<BrowserProvider>();
+    final ctrl = bp.currentTab?.controller;
+    if (ctrl == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('当前页面未就绪，暂无法拾取元素')),
+      );
+      return;
+    }
+    bp.closeScriptPanel();
+    ElementPickerService.onPicked = (pickedTab, info) {
+      if (mounted) {
+        _handlePickedElement(pickedTab, info);
+      }
+    };
+    final ok = await ElementPickerService.startPicker(ctrl);
+    if (mounted) {
+      if (ok) {
+        setState(() => _isPickingElement = true);
+      } else {
+        ElementPickerService.onPicked = null;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('未能启动网页元素拾取器')),
+        );
+      }
+    }
+  }
+
+  Future<void> _cancelElementPickerMode() async {
+    ElementPickerService.onPicked = null;
+    final ctrl = context.read<BrowserProvider>().currentTab?.controller;
+    if (ctrl != null) {
+      await ElementPickerService.stopPicker(ctrl);
+    }
+    if (mounted) {
+      setState(() => _isPickingElement = false);
+    }
+  }
+
+  Future<void> _handlePickedElement(
+    BrowserTab pickedTab,
+    PickedElementInfo info,
+  ) async {
+    ElementPickerService.onPicked = null;
+    if (mounted) {
+      setState(() => _isPickingElement = false);
+    }
+    if (!mounted) return;
+
+    final theme = AppDialogTheme.of(
+      context,
+      isDarkOverride: context.read<BrowserProvider>().isDarkMode,
+    );
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: theme.surfaceBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppDialogTheme.dialogRadius),
+          side: BorderSide(color: theme.borderColor),
+        ),
+        title: Row(
+          children: [
+            Icon(Icons.my_location_rounded, color: theme.accent, size: 20),
+            const SizedBox(width: 8),
+            Text(
+              '已拾取网页元素',
+              style: TextStyle(
+                color: theme.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '标签: <${info.tagName}>',
+                style: TextStyle(color: theme.textSecondary, fontSize: 12),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: theme.inputBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: theme.borderColor),
+                ),
+                child: SelectableText(
+                  info.selector,
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 12,
+                    color: theme.textPrimary,
+                  ),
+                ),
+              ),
+              if (info.text.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '元素文本: ${info.text}',
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: theme.textSecondary, fontSize: 12.5),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: info.selector));
+              Navigator.pop(dialogCtx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('已复制 CSS 选择器')),
+              );
+            },
+            child: const Text('复制选择器'),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(dialogCtx);
+              final sp = context.read<ScriptProvider>();
+              if (sp.isExecuting) return;
+              final preset = Script(
+                type: '点击文字',
+                params: {
+                  '点击文本': info.text.isNotEmpty ? info.text : info.selector,
+                  '完全匹配': false,
+                },
+              );
+              final res = await showDialog<Script>(
+                context: context,
+                builder: (_) => AddScriptDialog(script: preset),
+              );
+              if (res != null && mounted && !sp.isExecuting) {
+                sp.addScript(res);
+              }
+            },
+            child: const Text('创建点击脚本'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: theme.accent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () async {
+              Navigator.pop(dialogCtx);
+              final sp = context.read<ScriptProvider>();
+              if (sp.isExecuting) return;
+              final preset = Script(
+                type: '提取文字',
+                params: {
+                  '提取方式': '元素选择器',
+                  'CSS选择器': info.selector,
+                  '属性': 'text',
+                },
+              );
+              final res = await showDialog<Script>(
+                context: context,
+                builder: (_) => AddScriptDialog(script: preset),
+              );
+              if (res != null && mounted && !sp.isExecuting) {
+                sp.addScript(res);
+              }
+            },
+            child: const Text('创建提取脚本'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInPageFindBar() {
+    final isDark = context.select<BrowserProvider, bool>((p) => p.isDarkMode);
+    final theme = AppDialogTheme.of(context, isDarkOverride: isDark);
+    return Positioned(
+      top: 8,
+      right: 12,
+      left: 12,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Material(
+            elevation: 8,
+            color: theme.surfaceBg,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: theme.borderColor),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.search, size: 18, color: theme.accent),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: TextField(
+                      controller: _findController,
+                      autofocus: true,
+                      style: TextStyle(color: theme.textPrimary, fontSize: 13.5),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: '在当前网页中查找...',
+                        hintStyle:
+                            TextStyle(color: theme.textSecondary, fontSize: 13),
+                        border: InputBorder.none,
+                      ),
+                      onChanged: _runInPageFind,
+                      onSubmitted: (_) => _stepInPageFind(forward: true),
+                    ),
+                  ),
+                  Text(
+                    _findTotal == 0
+                        ? '0/0'
+                        : '$_findCurrentIndex/$_findTotal',
+                    style: TextStyle(
+                      color: theme.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '上一个',
+                    icon: Icon(Icons.keyboard_arrow_up,
+                        size: 20, color: theme.textPrimary),
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 30, minHeight: 30),
+                    onPressed: _findTotal == 0
+                        ? null
+                        : () => _stepInPageFind(forward: false),
+                  ),
+                  IconButton(
+                    tooltip: '下一个',
+                    icon: Icon(Icons.keyboard_arrow_down,
+                        size: 20, color: theme.textPrimary),
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 30, minHeight: 30),
+                    onPressed: _findTotal == 0
+                        ? null
+                        : () => _stepInPageFind(forward: true),
+                  ),
+                  IconButton(
+                    tooltip: '关闭查找',
+                    icon: Icon(Icons.close, size: 18, color: theme.textSecondary),
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 30, minHeight: 30),
+                    onPressed: _closeInPageFindBar,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildElementPickerBanner() {
+    return Positioned(
+      top: 10,
+      left: 16,
+      right: 16,
+      child: Center(
+        child: Material(
+          elevation: 8,
+          color: const Color(0xFF1565C0),
+          borderRadius: BorderRadius.circular(999),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.my_location_rounded,
+                    color: Colors.white, size: 16),
+                const SizedBox(width: 8),
+                const Flexible(
+                  child: Text(
+                    '元素拾取中：点击网页任意位置获取选择器',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                InkWell(
+                  onTap: _cancelElementPickerMode,
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.white24,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: const Text(
+                      '取消',
+                      style: TextStyle(color: Colors.white, fontSize: 11.5),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGroupActionChip({
+    required IconData icon,
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: color.withValues(alpha: 0.40), width: 0.9),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 13.5, color: color),
+              const SizedBox(width: 3),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final screenWidth = MediaQuery.sizeOf(context).width;
@@ -597,6 +1026,11 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                 if (bp.tabs.length > 1) {
                   bp.removeTab(bp.currentIndex);
                 }
+              },
+              // Ctrl+F: 页内查找
+              const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+                  () {
+                _openInPageFindBar();
               },
               // Alt+Left: 网页后退
               const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true):
@@ -707,7 +1141,11 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                         String url,
                                         String title,
                                         int index,
-                                        bool isBookmarked
+                                        bool isBookmarked,
+                                        bool isNoImage,
+                                        bool hasProxy,
+                                        bool isMuted,
+                                        bool hasSchedule
                                       })>(
                                     selector: (_, bp) {
                                       final tab = bp.currentTab;
@@ -719,6 +1157,11 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                         index: bp.currentIndex,
                                         isBookmarked:
                                             tab != null && bp.isBookmarked(url),
+                                        isNoImage: bp.isNoImageForTab(tab),
+                                        hasProxy: tab?.hasProxy ?? false,
+                                        isMuted: bp.isMutedForTab(tab),
+                                        hasSchedule:
+                                            tab?.hasActiveSchedule ?? false,
                                       );
                                     },
                                     builder: (context, addrState, _) {
@@ -866,6 +1309,20 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                                   await rootBundle
                                                                       .loadString(
                                                                           'assets/guide.html');
+                                                              targetTab.url =
+                                                                  'file:///guide.html';
+                                                              targetTab.title =
+                                                                  'Auok 浏览器 - 脚本使用教程';
+                                                              final idx = bp.tabs
+                                                                  .indexOf(
+                                                                      targetTab);
+                                                              if (idx != -1) {
+                                                                bp.updateTabInfo(
+                                                                    idx,
+                                                                    targetTab.url,
+                                                                    targetTab
+                                                                        .title);
+                                                              }
                                                               await targetTab
                                                                   .controller
                                                                   ?.loadData(
@@ -876,6 +1333,9 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                                       encoding:
                                                                           'utf-8',
                                                                       baseUrl:
+                                                                          WebUri(
+                                                                              'file:///guide.html'),
+                                                                      historyUrl:
                                                                           WebUri(
                                                                               'file:///guide.html'));
                                                             } else if (url ==
@@ -888,6 +1348,20 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                                   await rootBundle
                                                                       .loadString(
                                                                           'assets/test_page.html');
+                                                              targetTab.url =
+                                                                  'file:///test_page.html';
+                                                              targetTab.title =
+                                                                  'Auok 脚本引擎全功能交互式测试基准页';
+                                                              final idx = bp.tabs
+                                                                  .indexOf(
+                                                                      targetTab);
+                                                              if (idx != -1) {
+                                                                bp.updateTabInfo(
+                                                                    idx,
+                                                                    targetTab.url,
+                                                                    targetTab
+                                                                        .title);
+                                                              }
                                                               await targetTab
                                                                   .controller
                                                                   ?.loadData(
@@ -898,6 +1372,9 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                                       encoding:
                                                                           'utf-8',
                                                                       baseUrl:
+                                                                          WebUri(
+                                                                              'file:///test_page.html'),
+                                                                      historyUrl:
                                                                           WebUri(
                                                                               'file:///test_page.html'));
                                                             } else {
@@ -983,6 +1460,54 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                               ),
                                             ),
                                           ),
+                                          if (addrState.isNoImage) ...[
+                                            const SizedBox(width: 4),
+                                            AppDialogTheme.buildMiniCapsule(
+                                              label: '无图',
+                                              color: Colors.orangeAccent,
+                                              onTap: () => _showEditTabDialog(
+                                                context,
+                                                context.read<BrowserProvider>(),
+                                                addrState.index,
+                                              ),
+                                            ),
+                                          ],
+                                          if (addrState.hasProxy) ...[
+                                            const SizedBox(width: 4),
+                                            AppDialogTheme.buildMiniCapsule(
+                                              label: '代理',
+                                              color: Colors.cyanAccent,
+                                              onTap: () => _showEditTabDialog(
+                                                context,
+                                                context.read<BrowserProvider>(),
+                                                addrState.index,
+                                              ),
+                                            ),
+                                          ],
+                                          if (addrState.isMuted) ...[
+                                            const SizedBox(width: 4),
+                                            AppDialogTheme.buildMiniCapsule(
+                                              label: '静音',
+                                              color: Colors.purpleAccent,
+                                              onTap: () => _showEditTabDialog(
+                                                context,
+                                                context.read<BrowserProvider>(),
+                                                addrState.index,
+                                              ),
+                                            ),
+                                          ],
+                                          if (addrState.hasSchedule) ...[
+                                            const SizedBox(width: 4),
+                                            AppDialogTheme.buildMiniCapsule(
+                                              label: '定时',
+                                              color: Colors.lightGreenAccent,
+                                              onTap: () => _showEditTabDialog(
+                                                context,
+                                                context.read<BrowserProvider>(),
+                                                addrState.index,
+                                              ),
+                                            ),
+                                          ],
                                         ],
                                       );
                                     },
@@ -1113,6 +1638,30 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                               final bp = context.read<BrowserProvider>();
                               if (value == 'downloads') {
                                 DownloadManagerDialog.show(context);
+                              } else if (value == 'long_screenshot') {
+                                final tab = bp.currentTab;
+                                final controller = tab?.controller;
+                                if (tab == null || controller == null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                        content: Text('当前页面暂不可截取，请等待加载完成')),
+                                  );
+                                } else if (tab.isExecutingScript) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                        content: Text('当前标签正在执行脚本，请先停止后再使用长截图')),
+                                  );
+                                } else {
+                                  LongScreenshotDialog.captureAndShow(
+                                    this.context,
+                                    controller: controller,
+                                    pageTitle: tab.title,
+                                  );
+                                }
+                              } else if (value == 'in_page_find') {
+                                _openInPageFindBar();
+                              } else if (value == 'pick_element') {
+                                _startElementPickerMode();
                               } else if (value == 'page_info') {
                                 if (bp.currentTab != null) {
                                   Navigator.push(
@@ -1122,6 +1671,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                         title: bp.currentTab!.title,
                                         url: bp.currentTab!.url,
                                         controller: bp.currentTab!.controller,
+                                        tab: bp.currentTab,
                                       ),
                                     ),
                                   );
@@ -1226,6 +1776,39 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                           color: menuIconColor, size: 20),
                                       const SizedBox(width: 12),
                                       const Text('下载管理'),
+                                    ],
+                                  ),
+                                ),
+                                PopupMenuItem(
+                                  value: 'long_screenshot',
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.screenshot_outlined,
+                                          color: menuIconColor, size: 20),
+                                      const SizedBox(width: 12),
+                                      const Text('网页长截图'),
+                                    ],
+                                  ),
+                                ),
+                                PopupMenuItem(
+                                  value: 'in_page_find',
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.find_in_page_outlined,
+                                          color: menuIconColor, size: 20),
+                                      const SizedBox(width: 12),
+                                      const Text('页内查找'),
+                                    ],
+                                  ),
+                                ),
+                                PopupMenuItem(
+                                  value: 'pick_element',
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.my_location_rounded,
+                                          color: menuIconColor, size: 20),
+                                      const SizedBox(width: 12),
+                                      const Text('网页元素拾取'),
                                     ],
                                   ),
                                 ),
@@ -1389,6 +1972,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                               context.read<ScriptProvider>(),
                             );
                           },
+                          onPickElement: _startElementPickerMode,
                         ),
                         builder: (context, isExpanded, panelChild) {
                           return AnimatedPositioned(
@@ -1490,6 +2074,12 @@ class _BrowserHomePageState extends State<BrowserHomePage>
 
                       // 脚本执行极简悬浮状态胶囊（侧边栏收起时显示）
                       const FloatingCapsule(),
+
+                      // 页内查找悬浮条（Ctrl+F 或菜单触发）
+                      if (_isFindBarVisible) _buildInPageFindBar(),
+
+                      // 网页元素拾取状态顶条
+                      if (_isPickingElement) _buildElementPickerBanner(),
                     ],
                   ),
                   bottomNavigationBar: _buildBottomBar(context),
@@ -1922,7 +2512,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
       builder: (bottomSheetContext) =>
           Consumer2<BrowserProvider, ScriptProvider>(
         builder: (context, currentBrowser, scriptProvider, child) => Container(
-          height: 440,
+          height: 500,
           decoration: const BoxDecoration(
             color: Color(0xFF222222),
             borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
@@ -1930,7 +2520,124 @@ class _BrowserHomePageState extends State<BrowserHomePage>
           child: SafeArea(
             child: Column(
               children: [
-                const SizedBox(height: 16),
+                // 顶部标题与群控快捷操作条（单排均分，清晰不挤占、不重复）
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            '标签页管理 (${currentBrowser.tabs.length})',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const Spacer(),
+                          const Text(
+                            '长按卡片可配置窗口/定时',
+                            style: TextStyle(
+                              color: Colors.white38,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          _buildGroupActionChip(
+                            icon: Icons.play_arrow_rounded,
+                            label: '全部开始',
+                            color: Colors.greenAccent,
+                            onTap: () {
+                              final idleRunnable = currentBrowser.tabs
+                                  .where((t) =>
+                                      !t.isExecutingScript &&
+                                      t.scripts.isNotEmpty)
+                                  .toList();
+                              final started = scriptProvider.startBatchExecution(
+                                idleRunnable,
+                                currentBrowser.tabs,
+                              );
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    started > 0
+                                        ? '已群控启动 $started 个标签页脚本'
+                                        : '没有可启动的脚本窗口',
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          const SizedBox(width: 6),
+                          _buildGroupActionChip(
+                            icon: Icons.pause_rounded,
+                            label: '全部暂停',
+                            color: Colors.amberAccent,
+                            onTap: () {
+                              final running = currentBrowser.tabs
+                                  .where((t) => t.isExecutingScript)
+                                  .toList();
+                              final count = scriptProvider.pauseOrResumeBatch(
+                                running,
+                                pause: true,
+                              );
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    count > 0
+                                        ? '已暂停 $count 个运行中的窗口'
+                                        : '没有可暂停的运行窗口',
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          const SizedBox(width: 6),
+                          _buildGroupActionChip(
+                            icon: Icons.stop_rounded,
+                            label: '全部停止',
+                            color: Colors.redAccent,
+                            onTap: () {
+                              final running = currentBrowser.tabs
+                                  .where((t) => t.isExecutingScript)
+                                  .toList();
+                              final count =
+                                  scriptProvider.stopBatchExecution(running);
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    count > 0
+                                        ? '已停止 $count 个运行中的窗口'
+                                        : '当前无运行中窗口',
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          const SizedBox(width: 6),
+                          _buildGroupActionChip(
+                            icon: Icons.sync_alt_rounded,
+                            label: '同步配置',
+                            color: Colors.lightBlueAccent,
+                            onTap: () => _handleTabsMenuAction(
+                              this.context,
+                              bottomSheetContext,
+                              currentBrowser,
+                              scriptProvider,
+                              'sync_scripts_multi',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
                 Expanded(
                   child: ListView.builder(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -2036,6 +2743,44 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                         ),
+                                        if (currentBrowser.isNoImageForTab(tab) ||
+                                            tab.hasProxy ||
+                                            currentBrowser.isMutedForTab(tab) ||
+                                            tab.hasActiveSchedule) ...[
+                                          const SizedBox(height: 5),
+                                          Wrap(
+                                            spacing: 5,
+                                            runSpacing: 4,
+                                            children: [
+                                              if (currentBrowser
+                                                  .isNoImageForTab(tab))
+                                                AppDialogTheme.buildMiniCapsule(
+                                                  label: '无图',
+                                                  color: Colors.orangeAccent,
+                                                ),
+                                              if (tab.hasProxy)
+                                                AppDialogTheme.buildMiniCapsule(
+                                                  label: '代理',
+                                                  color: Colors.cyanAccent,
+                                                ),
+                                              if (currentBrowser
+                                                  .isMutedForTab(tab))
+                                                AppDialogTheme.buildMiniCapsule(
+                                                  label: '静音',
+                                                  color: Colors.purpleAccent,
+                                                ),
+                                              if (tab.hasActiveSchedule &&
+                                                  tab.scheduleNextTriggerAt !=
+                                                      null)
+                                                AppDialogTheme.buildMiniCapsule(
+                                                  label:
+                                                      '定时 ${tab.scheduleNextTriggerAt!.hour.toString().padLeft(2, '0')}:${tab.scheduleNextTriggerAt!.minute.toString().padLeft(2, '0')}',
+                                                  color:
+                                                      Colors.lightGreenAccent,
+                                                ),
+                                            ],
+                                          ),
+                                        ],
                                       ],
                                     ),
                                   ),
@@ -2090,7 +2835,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                 ),
                 // 底部操作栏：取消 | 新建窗口 | 三点更多菜单
                 Container(
-                  height: 60,
+                  height: 56,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
                     children: [
@@ -2125,19 +2870,19 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                         height: 24,
                         color: Colors.white24,
                       ),
-                      // 三点更多操作菜单（包含 7 个多窗口批量功能）
+                      // 精简多选批量操作菜单（不重复顶部一键按钮，紧凑图标对齐）
                       Theme(
                         data: Theme.of(context).copyWith(
-                          cardColor: const Color(0xFF2C2C2C),
+                          cardColor: const Color(0xFF282D37),
                         ),
                         child: PopupMenuButton<String>(
                           icon: const Icon(Icons.more_vert, color: Colors.white),
-                          color: const Color(0xFF2C2C2C),
+                          color: const Color(0xFF282D37),
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
+                            borderRadius: BorderRadius.circular(12),
                             side: const BorderSide(color: Colors.white12),
                           ),
-                          offset: const Offset(0, -360),
+                          offset: const Offset(0, -245),
                           onSelected: (action) {
                             _handleTabsMenuAction(
                               this.context,
@@ -2148,13 +2893,36 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                             );
                           },
                           itemBuilder: (context) => [
-                            _buildTabsMenuItem('stop_multi', '停止执行多个窗口'),
-                            _buildTabsMenuItem('pause_multi', '暂停执行多个窗口'),
-                            _buildTabsMenuItem('start_multi', '开始执行多个窗口'),
-                            _buildTabsMenuItem('refresh_multi', '刷新多个窗口'),
-                            _buildTabsMenuItem('close_multi', '关闭多个窗口'),
-                            _buildTabsMenuItem('load_script_multi', '读取脚本到多个窗口'),
-                            _buildTabsMenuItem('open_bookmarks_multi', '从书签打开多个窗口'),
+                            _buildTabsMenuItem(
+                              'start_multi',
+                              '选窗启动脚本',
+                              Icons.playlist_play_rounded,
+                            ),
+                            _buildTabsMenuItem(
+                              'stop_multi',
+                              '选窗停止脚本',
+                              Icons.stop_circle_outlined,
+                            ),
+                            _buildTabsMenuItem(
+                              'refresh_multi',
+                              '刷新多个窗口',
+                              Icons.refresh_rounded,
+                            ),
+                            _buildTabsMenuItem(
+                              'close_multi',
+                              '关闭多个窗口',
+                              Icons.close_fullscreen_rounded,
+                            ),
+                            _buildTabsMenuItem(
+                              'load_script_multi',
+                              '读取脚本到多窗',
+                              Icons.folder_open_rounded,
+                            ),
+                            _buildTabsMenuItem(
+                              'open_bookmarks_multi',
+                              '从书签打开多窗',
+                              Icons.bookmarks_outlined,
+                            ),
                           ],
                         ),
                       ),
@@ -2169,20 +2937,25 @@ class _BrowserHomePageState extends State<BrowserHomePage>
     );
   }
 
-  PopupMenuItem<String> _buildTabsMenuItem(String value, String text) {
+  PopupMenuItem<String> _buildTabsMenuItem(
+      String value, String text, IconData icon) {
     return PopupMenuItem<String>(
       value: value,
-      height: 44,
-      child: Center(
-        child: Text(
-          text,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 15,
-            fontWeight: FontWeight.w400,
+      height: 38,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 17, color: Colors.white70),
+          const SizedBox(width: 10),
+          Text(
+            text,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w500,
+            ),
           ),
-          textAlign: TextAlign.center,
-        ),
+        ],
       ),
     );
   }
@@ -2383,6 +3156,43 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                 content: Text(
                     '已将 ${path.basename(filePath)} 读取到 ${selectedTabs.length} 个窗口'),
               ),
+            );
+          }
+        }
+        break;
+
+      case 'sync_scripts_multi':
+        final sourceTab = currentBrowser.currentTab;
+        if (sourceTab == null) return;
+        final otherTabs =
+            currentBrowser.tabs.where((t) => t != sourceTab).toList();
+        if (otherTabs.isEmpty) {
+          ScaffoldMessenger.of(rootContext).showSnackBar(
+            const SnackBar(content: Text('请先新建其他窗口后再同步配置')),
+          );
+          return;
+        }
+        final targets = await _showTabSelectionDialog(
+          context: rootContext,
+          browser: currentBrowser,
+          title: '同步当前脚本与配置到选中窗口',
+          subtitle: '将当前窗口的脚本队列、延迟、循环与模式复制到目标窗口',
+          confirmText: '一键同步',
+          confirmColor: Colors.blueAccent,
+          initialSelectedTabs: otherTabs
+              .where((t) => !t.isExecutingScript)
+              .toList(),
+          filterTab: (t) => t != sourceTab,
+        );
+        if (targets != null && targets.isNotEmpty) {
+          final count = scriptProvider.cloneScriptsAndConfigToTabs(
+            sourceTab: sourceTab,
+            targetTabs: targets,
+            copyExecutionConfig: true,
+          );
+          if (rootContext.mounted) {
+            ScaffoldMessenger.of(rootContext).showSnackBar(
+              SnackBar(content: Text('已将脚本与配置同步到 $count 个窗口')),
             );
           }
         }

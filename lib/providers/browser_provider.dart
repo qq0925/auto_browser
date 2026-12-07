@@ -74,6 +74,7 @@ class BrowserProvider extends ChangeNotifier {
     _saveTabsStateTimer?.cancel();
     for (final tab in _tabs) {
       tab.stopAutoRefresh();
+      tab.cancelScheduleTask(resetConfig: false);
     }
     currentProgressNotifier.dispose();
     super.dispose();
@@ -243,6 +244,7 @@ class BrowserProvider extends ChangeNotifier {
           settings: InAppWebViewSettings(
             preferredContentMode: getPreferredContentModeForTab(tab),
             forceDark: value ? ForceDark.ON : ForceDark.OFF,
+            algorithmicDarkeningAllowed: value,
           ),
         );
       } catch (_) {}
@@ -339,6 +341,163 @@ class BrowserProvider extends ChangeNotifier {
   bool _isNoImageMode = false;
   bool get isNoImageMode => _isNoImageMode;
 
+  bool _isGlobalMuted = false;
+  bool get isGlobalMuted => _isGlobalMuted;
+
+  /// 判断指定标签页当前是否处于静音状态（优先读取单标签覆盖，null 时继承全局静音）
+  bool isMutedForTab(BrowserTab? tab) {
+    if (tab != null && tab.isMuted != null) {
+      return tab.isMuted!;
+    }
+    return _isGlobalMuted;
+  }
+
+  UserScript? _muteUserScript;
+
+  /// 媒体静音核心 JS：拦截当前及动态新增的 video/audio 并可恢复原音量
+  static String buildMuteModeJs({bool muted = true}) {
+    if (!muted) {
+      return '''
+        (function() {
+          try {
+            window.__auokTabMuted = false;
+            if (window.__auokMuteObserver) {
+              window.__auokMuteObserver.disconnect();
+              window.__auokMuteObserver = null;
+            }
+            var media = document.querySelectorAll('video, audio');
+            for (var i = 0; i < media.length; i++) {
+              var m = media[i];
+              if (m.hasAttribute('data-auok-orig-muted')) {
+                m.muted = m.getAttribute('data-auok-orig-muted') === 'true';
+                m.removeAttribute('data-auok-orig-muted');
+              } else {
+                m.muted = false;
+              }
+            }
+          } catch (_) {}
+        })();
+      ''';
+    }
+    return '''
+      (function() {
+        try {
+          window.__auokTabMuted = true;
+          var applyMute = function(el) {
+            if (!el || (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO')) return;
+            if (!el.hasAttribute('data-auok-orig-muted')) {
+              el.setAttribute('data-auok-orig-muted', el.muted ? 'true' : 'false');
+            }
+            el.muted = true;
+          };
+          var media = document.querySelectorAll('video, audio');
+          for (var i = 0; i < media.length; i++) applyMute(media[i]);
+
+          if (!window.__auokMuteHooked && typeof HTMLMediaElement !== 'undefined') {
+            window.__auokMuteHooked = true;
+            var origPlay = HTMLMediaElement.prototype.play;
+            HTMLMediaElement.prototype.play = function() {
+              if (window.__auokTabMuted) {
+                try { applyMute(this); } catch (_) {}
+              }
+              return origPlay.apply(this, arguments);
+            };
+          }
+
+          if (!window.__auokMuteObserver) {
+            var install = function() {
+              var root = document.documentElement || document;
+              if (!root) return false;
+              var obs = new MutationObserver(function(mutations) {
+                if (!window.__auokTabMuted) return;
+                for (var i = 0; i < mutations.length; i++) {
+                  var added = mutations[i].addedNodes;
+                  if (!added) continue;
+                  for (var j = 0; j < added.length; j++) {
+                    var node = added[j];
+                    if (node.nodeType !== 1) continue;
+                    if (node.tagName === 'VIDEO' || node.tagName === 'AUDIO') {
+                      applyMute(node);
+                    } else if (node.querySelectorAll) {
+                      var nested = node.querySelectorAll('video, audio');
+                      for (var k = 0; k < nested.length; k++) applyMute(nested[k]);
+                    }
+                  }
+                }
+              });
+              obs.observe(root, { childList: true, subtree: true });
+              window.__auokMuteObserver = obs;
+              return true;
+            };
+            if (!install()) {
+              document.addEventListener('DOMContentLoaded', install, { once: true });
+            }
+          }
+        } catch (_) {}
+      })();
+    ''';
+  }
+
+  UserScript get muteUserScript {
+    _muteUserScript ??= UserScript(
+      source: buildMuteModeJs(muted: true),
+      injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+    );
+    return _muteUserScript!;
+  }
+
+  /// 在当前页面执行一次幂等静音注入（供 onLoadStop 兜底）
+  Future<void> injectMuteMode(InAppWebViewController controller) async {
+    try {
+      await controller.evaluateJavascript(source: buildMuteModeJs(muted: true));
+    } catch (_) {}
+  }
+
+  /// 为指定控制器开启或关闭静音（同步增删 UserScript 并即时作用于页面媒体）
+  Future<void> applyMuteModeToController(
+      InAppWebViewController controller, bool muted) async {
+    if (muted) {
+      try {
+        await controller.removeUserScript(userScript: muteUserScript);
+      } catch (_) {}
+      try {
+        await controller.addUserScript(userScript: muteUserScript);
+      } catch (_) {}
+      await injectMuteMode(controller);
+    } else {
+      try {
+        await controller.removeUserScript(userScript: muteUserScript);
+      } catch (_) {}
+      try {
+        await controller.evaluateJavascript(
+            source: buildMuteModeJs(muted: false));
+      } catch (_) {}
+    }
+  }
+
+  /// 全局一键静音开关（同步作用于所有未单独覆盖静音设置的标签页）
+  Future<void> toggleGlobalMute(bool value) async {
+    _isGlobalMuted = value;
+    _safeNotifyListeners();
+    _saveTabsState();
+    for (final tab in List<BrowserTab>.from(_tabs)) {
+      if (tab.controller != null && tab.isMuted == null) {
+        await applyMuteModeToController(tab.controller!, value);
+      }
+    }
+  }
+
+  /// 快速切换指定标签页的独立静音状态
+  Future<void> toggleTabMute(BrowserTab tab) async {
+    final targetMuted = !isMutedForTab(tab);
+    tab.isMuted = (targetMuted == _isGlobalMuted) ? null : targetMuted;
+    if (tab.controller != null) {
+      await applyMuteModeToController(tab.controller!, targetMuted);
+    }
+    _safeNotifyListeners();
+    _saveTabsState();
+  }
+
   /// 判断指定标签页当前是否处于无图模式（优先读取单标签覆盖，null 时继承全局开关）
   bool isNoImageForTab(BrowserTab? tab) {
     if (tab != null && tab.noImageMode != null) {
@@ -347,7 +506,119 @@ class BrowserProvider extends ChangeNotifier {
     return _isNoImageMode;
   }
 
-  /// 构建或应用无图模式到指定 WebView 控制器
+  UserScript? _noImageUserScript;
+
+  /// 无图模式核心 JS：在文档解析前注入 0ms 透明占位 CSS 阻断视觉闪现，并监听移除外部图片请求
+  static String buildNoImageModeJs({bool? isWindowsOverride}) {
+    final enableAttrStrip = isWindowsOverride ?? Platform.isWindows;
+    return '''
+      (function() {
+        try {
+          var href = window.location.href || '';
+          if (href.indexOf('welcome.html') !== -1 || href.indexOf('welcome_2.html') !== -1 || href.indexOf('test.txsj.ink') !== -1 || href.indexOf('about:blank') !== -1 || href.indexOf('about:srcdoc') !== -1) {
+            return;
+          }
+          var styleId = '_auok_no_image_style';
+          var cssText =
+            'img:not([data-auok-allow]) { content: url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") !important; } ' +
+            'svg image, picture > source { display: none !important; } ' +
+            '* { background-image: none !important; }';
+
+          var ensureStyle = function() {
+            if (document.getElementById(styleId)) return true;
+            var target = document.head || document.documentElement;
+            if (!target) return false;
+            var style = document.createElement('style');
+            style.id = styleId;
+            style.textContent = cssText;
+            target.appendChild(style);
+            return true;
+          };
+
+          if (!ensureStyle()) {
+            var styleObserver = new MutationObserver(function() {
+              if (ensureStyle()) {
+                styleObserver.disconnect();
+              }
+            });
+            styleObserver.observe(document, { childList: true, subtree: true });
+          }
+
+          var stripImg = function(img) {
+            if (!img || img.tagName !== 'IMG') return;
+            if (img.hasAttribute('srcset')) img.removeAttribute('srcset');
+            var curSrc = img.getAttribute('src');
+            if (curSrc && curSrc.indexOf('data:') !== 0) {
+              img.setAttribute('data-auok-noimg-src', curSrc);
+              img.removeAttribute('src');
+            }
+          };
+
+          var existingImgs = document.querySelectorAll('img');
+          for (var i = 0; i < existingImgs.length; i++) {
+            stripImg(existingImgs[i]);
+          }
+
+          if (${enableAttrStrip ? 'true' : 'false'} && !window.__auokNoImgObserverInstalled) {
+            window.__auokNoImgObserverInstalled = true;
+            var installObserver = function() {
+              var root = document.documentElement || document;
+              if (!root) return false;
+              var observer = new MutationObserver(function(mutations) {
+                for (var mIdx = 0; mIdx < mutations.length; mIdx++) {
+                  var m = mutations[mIdx];
+                  if (m.type === 'attributes' && m.target) {
+                    stripImg(m.target);
+                  } else if (m.addedNodes) {
+                    for (var j = 0; j < m.addedNodes.length; j++) {
+                      var node = m.addedNodes[j];
+                      if (node.nodeType === 1) {
+                        if (node.tagName === 'IMG') {
+                          stripImg(node);
+                        } else if (node.querySelectorAll) {
+                          var imgs = node.querySelectorAll('img');
+                          for (var k = 0; k < imgs.length; k++) stripImg(imgs[k]);
+                        }
+                      }
+                    }
+                  }
+                }
+              });
+              observer.observe(root, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['src', 'srcset']
+              });
+              window.__auokNoImgObserver = observer;
+              return true;
+            };
+            if (!installObserver()) {
+              document.addEventListener('DOMContentLoaded', installObserver, { once: true });
+            }
+          }
+        } catch(e) {}
+      })();
+    ''';
+  }
+
+  /// 获取文档开始解析即生效的无图模式 UserScript
+  UserScript get noImageUserScript {
+    _noImageUserScript ??= UserScript(
+      source: buildNoImageModeJs(),
+      injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+    );
+    return _noImageUserScript!;
+  }
+
+  /// 在当前页面执行一次幂等无图清理（供 onLoadStop 兜底调用）
+  Future<void> injectNoImageMode(InAppWebViewController controller) async {
+    try {
+      await controller.evaluateJavascript(source: buildNoImageModeJs());
+    } catch (_) {}
+  }
+
+  /// 构建或应用无图模式到指定 WebView 控制器（含设置同步、UserScript 增删及当前页即时生效）
   Future<void> applyNoImageModeToController(
       InAppWebViewController controller, bool enabled) async {
     try {
@@ -359,41 +630,27 @@ class BrowserProvider extends ChangeNotifier {
       );
     } catch (_) {}
 
-    try {
-      if (enabled) {
+    if (enabled) {
+      try {
+        await controller.removeUserScript(userScript: noImageUserScript);
+      } catch (_) {}
+      try {
+        await controller.addUserScript(userScript: noImageUserScript);
+      } catch (_) {}
+      await injectNoImageMode(controller);
+    } else {
+      try {
+        await controller.removeUserScript(userScript: noImageUserScript);
+      } catch (_) {}
+      try {
         await controller.evaluateJavascript(source: '''
           (function() {
             try {
-              var href = window.location.href || '';
-              if (href.indexOf('welcome.html') !== -1 || href.indexOf('welcome_2.html') !== -1 || href.indexOf('test.txsj.ink') !== -1 || href.indexOf('about:blank') !== -1 || href.indexOf('about:srcdoc') !== -1) {
-                return;
+              if (window.__auokNoImgObserver) {
+                window.__auokNoImgObserver.disconnect();
+                window.__auokNoImgObserver = null;
               }
-              var styleId = '_auok_no_image_style';
-              if (!document.getElementById(styleId)) {
-                var style = document.createElement('style');
-                style.id = styleId;
-                style.textContent = '* { background-image: none !important; } picture > source { display: none !important; }';
-                (document.head || document.documentElement).appendChild(style);
-              }
-              var imgs = document.querySelectorAll('img');
-              for (var i = 0; i < imgs.length; i++) {
-                var img = imgs[i];
-                if (img.getAttribute('srcset')) {
-                  img.removeAttribute('srcset');
-                }
-                var curSrc = img.getAttribute('src');
-                if (curSrc && curSrc.indexOf('data:') !== 0) {
-                  img.setAttribute('data-auok-noimg-src', curSrc);
-                  img.removeAttribute('src');
-                }
-              }
-            } catch(e) {}
-          })();
-        ''');
-      } else {
-        await controller.evaluateJavascript(source: '''
-          (function() {
-            try {
+              window.__auokNoImgObserverInstalled = false;
               var style = document.getElementById('_auok_no_image_style');
               if (style && style.parentNode) {
                 style.parentNode.removeChild(style);
@@ -409,8 +666,8 @@ class BrowserProvider extends ChangeNotifier {
             } catch(e) {}
           })();
         ''');
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
   }
 
   /// 切换全局无图模式，并立即同步到所有已打开且未单独覆盖的标签页
@@ -553,8 +810,9 @@ class BrowserProvider extends ChangeNotifier {
       return; // Caller should show error message
     }
 
-    // Stop tab auto refresh timer
+    // 阻止后台自动刷新和定时计划任务继续运行
     tab.stopAutoRefresh();
+    tab.cancelScheduleTask(resetConfig: false);
 
     _tabs.removeAt(index);
 
@@ -609,7 +867,7 @@ class BrowserProvider extends ChangeNotifier {
     }
   }
 
-  /// 更新单个标签窗口的自定义设置（窗口名称、UA、代理信息、无图模式）
+  /// 更新单个标签窗口的自定义设置（窗口名称、UA、代理信息、无图模式、静音、定时计划任务）
   Future<void> updateTabCustomSettings(
     int index,
     String? customName,
@@ -621,6 +879,14 @@ class BrowserProvider extends ChangeNotifier {
     String? proxyPassword,
     bool? noImageMode,
     bool updateNoImageMode = false,
+    bool? isMuted,
+    bool updateMuteMode = false,
+    String? scheduleMode,
+    String? scheduleTimeText,
+    int? scheduleDelayMinutes,
+    bool? scheduleRefreshBeforeRun,
+    bool updateSchedule = false,
+    void Function(BrowserTab tab)? onScheduleTrigger,
     bool reloadIfNeeded = false,
   }) async {
     if (index < 0 || index >= _tabs.length) return;
@@ -638,6 +904,24 @@ class BrowserProvider extends ChangeNotifier {
     if (updateNoImageMode) {
       tab.noImageMode = noImageMode;
     }
+    if (updateMuteMode) {
+      tab.isMuted = isMuted;
+    }
+    if (updateSchedule) {
+      if (scheduleMode != null) tab.scheduleMode = scheduleMode;
+      if (scheduleTimeText != null) tab.scheduleTimeText = scheduleTimeText;
+      if (scheduleDelayMinutes != null) {
+        tab.scheduleDelayMinutes = scheduleDelayMinutes;
+      }
+      if (scheduleRefreshBeforeRun != null) {
+        tab.scheduleRefreshBeforeRun = scheduleRefreshBeforeRun;
+      }
+      if (tab.scheduleMode == '关闭') {
+        tab.cancelScheduleTask(resetConfig: true);
+      } else if (onScheduleTrigger != null) {
+        tab.startScheduleTask(onScheduleTrigger);
+      }
+    }
 
     final prevProxySignature = tab.proxySignature;
     if (proxyMode != null) tab.proxyMode = proxyMode;
@@ -652,6 +936,7 @@ class BrowserProvider extends ChangeNotifier {
     }
 
     final effectiveNoImage = isNoImageForTab(tab);
+    final effectiveMuted = isMutedForTab(tab);
     if (tab.controller != null) {
       try {
         await tab.controller!.setSettings(
@@ -664,6 +949,7 @@ class BrowserProvider extends ChangeNotifier {
           ),
         );
         await applyNoImageModeToController(tab.controller!, effectiveNoImage);
+        await applyMuteModeToController(tab.controller!, effectiveMuted);
         // Windows 切换代理会通过 BrowserView 重建 WebView2 环境，无需在旧控制器上重复 reload
         if (reloadIfNeeded && (!Platform.isWindows || !proxyChanged)) {
           await tab.controller!.reload();
@@ -673,6 +959,11 @@ class BrowserProvider extends ChangeNotifier {
 
     notifyListeners();
     _saveTabsState();
+  }
+
+  /// 通知浏览器层与定时/UI状态刷新（当定时触发或页面日志更新时调用）
+  void notifyUiChanged() {
+    _safeNotifyListeners();
   }
 
   void updateTabNavigationState(int index, bool canGoBack, bool canGoForward) {
@@ -961,6 +1252,7 @@ class BrowserProvider extends ChangeNotifier {
             'proxyUsername': tab.proxyUsername,
             'proxyPassword': tab.proxyPassword,
             'noImageMode': tab.noImageMode,
+            'isMuted': tab.isMuted,
           };
         }).toList();
 
@@ -977,6 +1269,7 @@ class BrowserProvider extends ChangeNotifier {
           'autoLeaveMode': _autoLeaveMode,
           'isAdBlockEnabled': _isAdBlockEnabled,
           'isNoImageMode': _isNoImageMode,
+          'isGlobalMuted': _isGlobalMuted,
         };
 
         await prefs.setString('last_tabs', jsonEncode(dataToSave));
@@ -1001,6 +1294,7 @@ class BrowserProvider extends ChangeNotifier {
         _isScriptPanelExpanded = data['isScriptPanelExpanded'] ?? false;
         _isAdBlockEnabled = data['isAdBlockEnabled'] ?? true;
         _isNoImageMode = data['isNoImageMode'] ?? false;
+        _isGlobalMuted = data['isGlobalMuted'] ?? false;
         _searchEngine = data['searchEngine'] ?? 'Baidu';
         _userAgent = data['userAgent'] ?? defaultUserAgentType;
         _fontSize = data['fontSize'] ?? '普通';

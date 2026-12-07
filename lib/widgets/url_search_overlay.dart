@@ -260,7 +260,7 @@ class _UrlSearchOverlayState extends State<UrlSearchOverlay> {
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      isFiltering ? '匹配历史记录' : '最近访问 (最多10条)',
+                      isFiltering ? '匹配历史记录' : '最近访问',
                       style: TextStyle(
                         color: secondaryText,
                         fontSize: 12.5,

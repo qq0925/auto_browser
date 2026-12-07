@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../models/browser_tab.dart';
 import '../providers/browser_provider.dart';
+import '../providers/script_provider.dart';
+import '../theme/app_dialog_theme.dart';
 
 /// 单个标签窗口设置弹窗（长按标签页触发）
 /// 支持配置窗口名称、独立代理服务器（关闭/wap代理/自定义+账密校验）与浏览器标识 UA（默认继承总设置）
@@ -29,10 +32,15 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
   late final TextEditingController _proxyUserController;
   late final TextEditingController _proxyPassController;
   late final TextEditingController _uaTextController;
+  late final TextEditingController _scheduleTimeController;
+  late final TextEditingController _scheduleMinutesController;
 
   late String _proxyMode;
   late String _selectedUaMode;
   late String _noImageSetting;
+  late String _muteSetting;
+  late String _scheduleMode;
+  late bool _scheduleRefreshBeforeRun;
   bool _isUpdatingUaProgrammatically = false;
   String? _errorText;
   late final dynamic _targetTab;
@@ -52,6 +60,11 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
       _proxyUserController = TextEditingController();
       _proxyPassController = TextEditingController();
       _noImageSetting = _inheritNoImageKey;
+      _muteSetting = _inheritNoImageKey;
+      _scheduleMode = '关闭';
+      _scheduleTimeController = TextEditingController(text: '00:00:00');
+      _scheduleMinutesController = TextEditingController(text: '30');
+      _scheduleRefreshBeforeRun = true;
       _selectedUaMode = _inheritUaKey;
       _uaTextController =
           TextEditingController(text: browser.currentUserAgentString);
@@ -73,6 +86,14 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
     _noImageSetting = tab.noImageMode == null
         ? _inheritNoImageKey
         : (tab.noImageMode! ? '开启' : '关闭');
+    _muteSetting = tab.isMuted == null
+        ? _inheritNoImageKey
+        : (tab.isMuted! ? '开启' : '关闭');
+    _scheduleMode = tab.scheduleMode;
+    _scheduleTimeController = TextEditingController(text: tab.scheduleTimeText);
+    _scheduleMinutesController =
+        TextEditingController(text: tab.scheduleDelayMinutes.toString());
+    _scheduleRefreshBeforeRun = tab.scheduleRefreshBeforeRun;
 
     final rawUa = tab.customUserAgent?.trim();
     String initialUaText;
@@ -97,6 +118,8 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
     _proxyUserController.dispose();
     _proxyPassController.dispose();
     _uaTextController.dispose();
+    _scheduleTimeController.dispose();
+    _scheduleMinutesController.dispose();
     super.dispose();
   }
 
@@ -117,6 +140,11 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
       _proxyPassController.clear();
       _selectedUaMode = _inheritUaKey;
       _noImageSetting = _inheritNoImageKey;
+      _muteSetting = _inheritNoImageKey;
+      _scheduleMode = '关闭';
+      _scheduleTimeController.text = '00:00:00';
+      _scheduleMinutesController.text = '30';
+      _scheduleRefreshBeforeRun = true;
       _errorText = null;
       _setUaTextProgrammatically(browser.currentUserAgentString);
     });
@@ -157,6 +185,29 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
     final bool? finalNoImageMode = _noImageSetting == '开启'
         ? true
         : (_noImageSetting == '关闭' ? false : null);
+    final bool? finalMuteMode =
+        _muteSetting == '开启' ? true : (_muteSetting == '关闭' ? false : null);
+
+    int delayMins = int.tryParse(_scheduleMinutesController.text.trim()) ?? 30;
+    if (_scheduleMode == '每日定时') {
+      if (BrowserTab.computeNextDailyTrigger(
+            _scheduleTimeController.text,
+            DateTime.now(),
+          ) ==
+          null) {
+        setState(() {
+          _errorText = '请输入有效的每日定时时间（格式 HH:mm 或 HH:mm:ss）';
+        });
+        return;
+      }
+    } else if (_scheduleMode == '倒计时') {
+      if (delayMins < 1 || delayMins > 1440) {
+        setState(() {
+          _errorText = '请输入有效的倒计时分钟数 (1 - 1440)';
+        });
+        return;
+      }
+    }
 
     if (!_hasValidTab || _targetTab == null) {
       if (mounted) Navigator.pop(context, false);
@@ -167,6 +218,11 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
       if (mounted) Navigator.pop(context, false);
       return;
     }
+
+    ScriptProvider? scriptProvider;
+    try {
+      scriptProvider = Provider.of<ScriptProvider>(context, listen: false);
+    } catch (_) {}
 
     await browser.updateTabCustomSettings(
       latestIndex,
@@ -180,6 +236,16 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
       proxyPassword: _proxyMode == '自定义' ? _proxyPassController.text : '',
       noImageMode: finalNoImageMode,
       updateNoImageMode: true,
+      isMuted: finalMuteMode,
+      updateMuteMode: true,
+      scheduleMode: _scheduleMode,
+      scheduleTimeText: _scheduleTimeController.text.trim(),
+      scheduleDelayMinutes: delayMins,
+      scheduleRefreshBeforeRun: _scheduleRefreshBeforeRun,
+      updateSchedule: true,
+      onScheduleTrigger: scriptProvider == null
+          ? null
+          : (t) => scriptProvider!.triggerScheduledExecution(t, browser.tabs),
       reloadIfNeeded: true,
     );
 
@@ -219,15 +285,15 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
   Widget build(BuildContext context) {
     final browser = context.watch<BrowserProvider>();
     final isDark = browser.isDarkMode;
-    final bgColor = isDark ? const Color(0xFF1F242D) : Colors.white;
-    final headerBg = isDark ? const Color(0xFF161A22) : const Color(0xFFF5F6F8);
-    final textColor = isDark ? Colors.white : Colors.black87;
-    final labelColor = isDark ? Colors.white70 : Colors.black54;
+    final theme = AppDialogTheme.of(context, isDarkOverride: isDark);
+    final bgColor = theme.surfaceBg;
+    final headerBg = theme.headerBg;
+    final textColor = theme.textPrimary;
+    final labelColor = theme.textSecondary;
     final hintColor = isDark ? Colors.white38 : Colors.black38;
-    final inputFill =
-        isDark ? Colors.white.withValues(alpha: 0.08) : Colors.grey.shade100;
+    final inputFill = theme.inputBg;
     final dropdownBg = isDark ? const Color(0xFF2C313A) : Colors.white;
-    final borderColor = isDark ? Colors.white24 : Colors.grey.shade300;
+    final borderColor = theme.borderColor;
     final buttonBg =
         isDark ? const Color(0xFF3E444E) : const Color(0xFFEAECEF);
 
@@ -240,7 +306,7 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
     return Dialog(
       backgroundColor: bgColor,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(AppDialogTheme.dialogRadius),
         side: BorderSide(color: borderColor),
       ),
       child: Container(
@@ -723,6 +789,231 @@ class _WindowSettingsDialogState extends State<WindowSettingsDialog> {
                         });
                       },
                     ),
+
+                    const SizedBox(height: 16),
+
+                    // 5. 静音模式覆盖
+                    Row(
+                      children: [
+                        Text(
+                          '静音模式',
+                          style: TextStyle(
+                            color: labelColor,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _buildHelpButton(
+                          '控制当前窗口网页音频/视频是否强制静音（可覆盖全局静音设置）。',
+                          buttonBg,
+                          borderColor,
+                          labelColor,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      value: _muteSetting,
+                      dropdownColor: dropdownBg,
+                      style: TextStyle(color: textColor, fontSize: 13),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 10),
+                        filled: true,
+                        fillColor: inputFill,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide: BorderSide(color: borderColor),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide: BorderSide(color: borderColor),
+                        ),
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: _inheritNoImageKey,
+                          child: Text(
+                            '跟随总设置（当前：${browser.isGlobalMuted ? "开启" : "关闭"}）',
+                          ),
+                        ),
+                        const DropdownMenuItem(
+                          value: '开启',
+                          child: Text('开启（强制静音此标签页）'),
+                        ),
+                        const DropdownMenuItem(
+                          value: '关闭',
+                          child: Text('关闭（允许播放声音）'),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null) return;
+                        setState(() => _muteSetting = value);
+                      },
+                    ),
+
+                    const SizedBox(height: 16),
+
+                    // 6. 定时计划任务（配合保活与时间对比实现无人值守开跑）
+                    Row(
+                      children: [
+                        Text(
+                          '定时计划任务',
+                          style: TextStyle(
+                            color: labelColor,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _buildHelpButton(
+                          '到达预设时刻或倒计时结束时，自动触发本窗口当前绑定的自动化脚本列表。',
+                          buttonBg,
+                          borderColor,
+                          labelColor,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      value: _scheduleMode,
+                      dropdownColor: dropdownBg,
+                      style: TextStyle(color: textColor, fontSize: 13),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 10),
+                        filled: true,
+                        fillColor: inputFill,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide: BorderSide(color: borderColor),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6),
+                          borderSide: BorderSide(color: borderColor),
+                        ),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: '关闭', child: Text('关闭定时启动')),
+                        DropdownMenuItem(
+                            value: '每日定时', child: Text('每日定时 (指定 HH:mm:ss)')),
+                        DropdownMenuItem(
+                            value: '倒计时', child: Text('倒计时 (N 分钟后开跑)')),
+                      ],
+                      onChanged: (value) {
+                        if (value == null) return;
+                        setState(() => _scheduleMode = value);
+                      },
+                    ),
+
+                    if (_scheduleMode != '关闭') ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: inputFill,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: borderColor),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (_scheduleMode == '每日定时')
+                              Row(
+                                children: [
+                                  SizedBox(
+                                    width: 78,
+                                    child: Text(
+                                      '触发时刻',
+                                      style: TextStyle(
+                                          color: labelColor, fontSize: 12.5),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _scheduleTimeController,
+                                      style: TextStyle(
+                                          color: textColor, fontSize: 13),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        hintText: '00:00:00',
+                                        hintStyle: TextStyle(
+                                            color: hintColor, fontSize: 12),
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(
+                                                horizontal: 10, vertical: 8),
+                                        border: OutlineInputBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else
+                              Row(
+                                children: [
+                                  SizedBox(
+                                    width: 78,
+                                    child: Text(
+                                      '延时分钟',
+                                      style: TextStyle(
+                                          color: labelColor, fontSize: 12.5),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _scheduleMinutesController,
+                                      keyboardType: TextInputType.number,
+                                      inputFormatters: [
+                                        FilteringTextInputFormatter.digitsOnly,
+                                      ],
+                                      style: TextStyle(
+                                          color: textColor, fontSize: 13),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        suffixText: '分钟',
+                                        hintText: '30',
+                                        hintStyle: TextStyle(
+                                            color: hintColor, fontSize: 12),
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(
+                                                horizontal: 10, vertical: 8),
+                                        border: OutlineInputBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            const SizedBox(height: 6),
+                            SwitchListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(
+                                '触发前先刷新页面',
+                                style:
+                                    TextStyle(color: textColor, fontSize: 12.5),
+                              ),
+                              subtitle: Text(
+                                '确保签到页或活动页处于最新状态后再执行脚本',
+                                style:
+                                    TextStyle(color: labelColor, fontSize: 11),
+                              ),
+                              value: _scheduleRefreshBeforeRun,
+                              onChanged: (v) => setState(
+                                  () => _scheduleRefreshBeforeRun = v),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
 
                     if (_errorText != null) ...[
                       const SizedBox(height: 10),

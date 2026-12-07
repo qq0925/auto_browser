@@ -1091,6 +1091,115 @@ return false;
     notifyListeners();
   }
 
+  /// 群控：批量启动指定标签页中的可执行脚本
+  int startBatchExecution(List<BrowserTab> targetTabs, List<BrowserTab> allTabs) {
+    int count = 0;
+    for (final tab in targetTabs) {
+      if (tab.isExecutingScript || tab.scripts.isEmpty || tab.controller == null) {
+        continue;
+      }
+      final idx = allTabs.indexOf(tab);
+      if (idx == -1) continue;
+      startExecution(tab.controller!, idx, tab);
+      count++;
+    }
+    return count;
+  }
+
+  /// 群控：批量暂停或恢复指定标签页的脚本执行
+  int pauseOrResumeBatch(List<BrowserTab> targetTabs, {required bool pause}) {
+    int count = 0;
+    for (final tab in targetTabs) {
+      if (!tab.isExecutingScript) continue;
+      if (pause && !tab.isPaused) {
+        pauseExecution(tab);
+        count++;
+      } else if (!pause && tab.isPaused) {
+        resumeExecution(tab);
+        count++;
+      }
+    }
+    return count;
+  }
+
+  /// 群控：批量停止指定标签页的脚本执行
+  int stopBatchExecution(List<BrowserTab> targetTabs) {
+    int count = 0;
+    for (final tab in targetTabs) {
+      if (!tab.isExecutingScript) continue;
+      stopExecution(tab);
+      count++;
+    }
+    return count;
+  }
+
+  /// 群控：将源标签页的脚本队列与运行参数深拷贝同步到选定目标标签页（跳过正在执行中的窗口）
+  int cloneScriptsAndConfigToTabs({
+    required BrowserTab sourceTab,
+    required List<BrowserTab> targetTabs,
+    bool copyExecutionConfig = true,
+  }) {
+    final sourceDelay = sourceTab.hasCustomExecutionConfig
+        ? sourceTab.executionDelay
+        : _executionDelay;
+    final sourceUnit = sourceTab.hasCustomExecutionConfig
+        ? sourceTab.delayTimeUnit
+        : _delayTimeUnit.label;
+    final sourceLoop = sourceTab.hasCustomExecutionConfig
+        ? sourceTab.originalLoopCount
+        : _originalLoopCount;
+    final sourceMode = sourceTab.hasCustomExecutionConfig
+        ? sourceTab.executionMode
+        : _executionMode;
+
+    int synced = 0;
+    for (final tab in targetTabs) {
+      if (tab == sourceTab || tab.isExecutingScript) continue;
+      tab.scripts = sourceTab.scripts
+          .map((s) => Script.fromMap(jsonDecode(jsonEncode(s.toMap()))))
+          .toList();
+      tab.scriptFilePath = sourceTab.scriptFilePath;
+      if (copyExecutionConfig) {
+        tab.executionDelay = sourceDelay;
+        tab.delayTimeUnit = sourceUnit;
+        tab.originalLoopCount = sourceLoop;
+        tab.remainingLoopCount = sourceLoop;
+        tab.executionMode = sourceMode;
+        tab.hasCustomExecutionConfig = true;
+      }
+      synced++;
+    }
+    if (synced > 0) {
+      _saveScripts();
+      _safeNotifyListeners();
+    }
+    return synced;
+  }
+
+  /// 定时计划任务触发入口：按配置先刷新页面（并等待加载完成）再启动脚本
+  Future<void> triggerScheduledExecution(
+    BrowserTab tab,
+    List<BrowserTab> allTabs,
+  ) async {
+    if (_isDisposed || tab.isExecutingScript || tab.scripts.isEmpty) return;
+    final ctrl = tab.controller;
+    if (ctrl == null) return;
+
+    if (tab.scheduleRefreshBeforeRun) {
+      try {
+        tab.markLoadStarted();
+        await ctrl.reload();
+        await tab.waitForLoadStopEvent(timeout: const Duration(seconds: 6));
+      } catch (_) {}
+    }
+
+    if (_isDisposed || tab.isExecutingScript) return;
+    final idx = allTabs.indexOf(tab);
+    if (idx != -1 && tab.controller != null) {
+      startExecution(tab.controller!, idx, tab);
+    }
+  }
+
   Future<void> _ensureAndroidNotificationPermission() async {
     try {
       final androidPlugin = _flutterLocalNotificationsPlugin

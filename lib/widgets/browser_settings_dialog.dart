@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/browser_provider.dart';
 import '../services/background_keep_alive_service.dart';
+import '../theme/app_dialog_theme.dart';
 import 'privacy_policy_dialog.dart';
 
 class BrowserSettingsDialog extends StatefulWidget {
@@ -135,13 +136,16 @@ class _BrowserSettingsDialogState extends State<BrowserSettingsDialog>
   Widget build(BuildContext context) {
     final isDarkMode =
         context.select<BrowserProvider, bool>((p) => p.isDarkMode);
-    final backgroundColor = isDarkMode ? const Color(0xFF1E1E1E) : Colors.white;
-    final textColor = isDarkMode ? Colors.white : Colors.black87;
-    final dividerColor = isDarkMode ? Colors.white24 : Colors.grey.shade300;
+    final theme = AppDialogTheme.of(context, isDarkOverride: isDarkMode);
+    final backgroundColor = theme.surfaceBg;
+    final textColor = theme.textPrimary;
+    final dividerColor = theme.borderColor;
 
     return Dialog(
       backgroundColor: backgroundColor,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppDialogTheme.dialogRadius),
+      ),
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxHeight: MediaQuery.of(context).size.height * 0.8, // 最大高度为屏幕的 80%
@@ -313,6 +317,19 @@ class _BrowserSettingsDialogState extends State<BrowserSettingsDialog>
                               style: TextStyle(color: Colors.grey, fontSize: 12)),
                           value: provider.isNoImageMode,
                           onChanged: (value) => provider.toggleNoImageMode(value),
+                          activeColor: Colors.blue,
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                        SwitchListTile(
+                          title:
+                              Text('全局静音', style: TextStyle(color: textColor)),
+                          subtitle: const Text(
+                            '一键静音所有标签页网页音视频（未单独覆盖的窗口均继承）',
+                            style: TextStyle(color: Colors.grey, fontSize: 12),
+                          ),
+                          value: provider.isGlobalMuted,
+                          onChanged: (value) =>
+                              provider.toggleGlobalMute(value),
                           activeColor: Colors.blue,
                           contentPadding: EdgeInsets.zero,
                         ),

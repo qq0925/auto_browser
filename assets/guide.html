@@ -293,13 +293,14 @@
   <div class="container">
     <!-- Hero Banner -->
     <header class="hero">
-      <div class="hero-badge">⚡ Auok 自动化引擎官方使用教程 · v1.1.23+31</div>
+      <div class="hero-badge">⚡ Auok 自动化引擎官方使用教程 · v1.2.0+32</div>
       <h1>掌握浏览器自动化脚本的力量</h1>
-      <p>无需繁琐的编程基础，通过可视化录制与 24 种精选动作模块，结合极速模式、无图模式与多标签并发隔离，轻松实现自动签到、表单批量提交、网页巡检与智能流程编排。</p>
+      <p>无需繁琐的编程基础，通过可视化录制、网页元素拾取与 25 种精选动作模块，结合极速模式、无图静音、多开群控与定时计划任务，轻松实现自动签到、数值正则计算、表单批量提交与网页巡检。</p>
       <div class="hero-actions">
-        <a href="test_page.html" class="btn btn-primary">进入交互式测试基准页 ↗</a>
+        <a href="test_page.html" class="btn btn-primary" onclick="return window.__auokOpenAsset ? window.__auokOpenAsset('test_page.html') : true;">进入交互式测试基准页 ↗</a>
         <a href="#quickstart" class="btn btn-glass">快速入门指南</a>
-        <a href="#script-types" class="btn btn-glass">24 种脚本参考速查</a>
+        <a href="#script-types" class="btn btn-glass">25 种脚本参考速查</a>
+        <a href="#pro-tools" class="btn btn-glass">群控与高阶工具</a>
       </div>
     </header>
 
@@ -418,11 +419,11 @@
       </div>
     </section>
 
-    <!-- 4. 24 种脚本类型参考手册 -->
+    <!-- 4. 25 种脚本类型参考手册 -->
     <section id="script-types">
       <div class="section-header">
         <div class="section-num">4</div>
-        <h2 class="section-title">24 种脚本动作类型完全速查手册</h2>
+        <h2 class="section-title">25 种脚本动作类型完全速查手册</h2>
       </div>
       <div class="card">
         <div class="table-box">
@@ -468,7 +469,12 @@
               <tr>
                 <td><span class="tag tag-green">数据管理</span></td>
                 <td><strong>提取文字</strong></td>
-                <td>提取页面指定元素文本或属性，自动存入当前标签独立变量（如 <code>${orderId}</code>）供后续步骤复用。</td>
+                <td>提取页面指定元素文本或属性，自动存入当前标签独立变量（如 <code>${orderId}</code>）供后续步骤复用；支持搭配「网页元素拾取器」一键生成。</td>
+              </tr>
+              <tr>
+                <td><span class="tag tag-green">数据管理</span></td>
+                <td><strong>变量计算</strong></td>
+                <td>对已有变量执行<strong>四则运算</strong>（支持括号与小数位控制）、<strong>正则提取</strong>、<strong>正则替换</strong>或<strong>字符串拼接</strong>，并在配置弹窗内置实时公式试算器。</td>
               </tr>
               <tr>
                 <td><span class="tag tag-green">数据管理</span></td>
@@ -533,14 +539,16 @@
         </p>
 
         <div class="code-box">
-<span class="comment">// 步骤 1：提取网页中的订单号</span>
-【提取文字】 -> 选择器: <span class="highlight">"#order-number"</span> -> 保存至变量: <span class="highlight">"orderId"</span>
+<span class="comment">// 步骤 1：提取网页中的金额文本（例如 "余额: ¥120.50 元"）</span>
+【提取文字】 -> 选择器: <span class="highlight">"#balance"</span> -> 保存至变量: <span class="highlight">"rawPrice"</span>
 
-<span class="comment">// 步骤 2：在后续网址导航或输入框中动态引用</span>
-【进入网址】 -> 网址: <span class="highlight">"https://api.example.com/check?id=${orderId}"</span>
+<span class="comment">// 步骤 2：用变量计算器提取纯数字或做四则运算</span>
+【变量计算】 -> 运算方式: <span class="highlight">"正则提取"</span> -> 输入源: <span class="highlight">"${rawPrice}"</span> -> 正则: <span class="highlight">"([0-9.]+)"</span> -> 保存至变量: <span class="highlight">"price"</span>
+【变量计算】 -> 运算方式: <span class="highlight">"四则运算"</span> -> 表达式: <span class="highlight">"(${price} * 2) - 10"</span> -> 保存至变量: <span class="highlight">"total"</span>
 
-<span class="comment">// 步骤 3：在通知栏或自定义脚本中消费</span>
-【通知栏提醒】 -> 提醒内容: <span class="highlight">"订单 ${orderId} 已自动审核通过！"</span>
+<span class="comment">// 步骤 3：在后续网址导航或通知栏中消费</span>
+【进入网址】 -> 网址: <span class="highlight">"https://api.example.com/pay?amount=${total}"</span>
+【通知栏提醒】 -> 提醒内容: <span class="highlight">"最终计算金额 ${total} 已提交！"</span>
         </div>
       </div>
     </section>
@@ -560,7 +568,7 @@
         <div class="card">
           <div class="card-icon">🔁</div>
           <h3>2. 单步循环次数与多窗口独立设置</h3>
-          <p>长按脚本列表中的任意条目，在「在前插入新脚本」下方可单独修改该步骤的<strong>循环次数</strong>；长按标签页中的窗口，可单独设置窗口名称、代理服务器、浏览器标识（UA）及单窗口<strong>无图模式</strong>。</p>
+          <p>长按脚本列表中的任意条目可修改该步<strong>循环次数</strong>；长按标签页或点击顶部地址栏的<strong>微型状态胶囊</strong>（无图/代理/静音/定时），可独立设置窗口名称、代理、UA、<strong>无图模式</strong>、<strong>静音模式</strong>与<strong>定时计划任务</strong>。</p>
         </div>
         <div class="card">
           <div class="card-icon">🔄</div>
@@ -575,10 +583,59 @@
       </div>
     </section>
 
+    <!-- 7. 新版群控与效率诊断工具箱 -->
+    <section id="pro-tools">
+      <div class="section-header">
+        <div class="section-num">7</div>
+        <h2 class="section-title">群控多开、定时调度与页面诊断工具箱</h2>
+      </div>
+      <div class="card-grid">
+        <div class="card">
+          <div class="card-icon">🎛️</div>
+          <h3>多开群控与一键同步</h3>
+          <p>打开底部<strong>标签页管理</strong>，顶部快捷条支持一键<strong>全部开始 / 全部暂停 / 全部停止 / 同步配置</strong>，可将当前窗口的脚本队列、延迟与循环配置深度复制到勾选窗口；<code>⋮</code> 菜单还支持多选批量刷新、关闭或从书签多开。</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">⏰</div>
+          <h3>无人值守定时计划任务</h3>
+          <p>在单窗口设置中可配置<strong>每日定时（HH:mm:ss）</strong>或<strong>倒计时（N 分钟后）</strong>，可选触发前先自动刷新网页；配合后台保活，适合每日零点自动签到与定时抢领场景。</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🎯</div>
+          <h3>可视化网页元素拾取器</h3>
+          <p>从右上角菜单或右侧脚本栏准星图标开启<strong>网页元素拾取</strong>，点击任意网页元素即可实时高亮并提取唯一 CSS 选择器与文本，直接生成「点击文字」或「提取文字」脚本。</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🔍</div>
+          <h3>页内查找、全局静音与状态胶囊</h3>
+          <p>支持通过右上角菜单或桌面快捷键 <code>Ctrl+F</code> 进行<strong>页内关键词高亮查找与上下跳转</strong>；浏览器设置支持<strong>全局静音</strong>总开关，顶部地址栏实时展示无图、代理、静音、定时状态胶囊。</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">📸</div>
+          <h3>网页长截图与悬浮视频嗅探</h3>
+          <p>右上角菜单提供全网页自动滚动<strong>长截图</strong>（实体白/暗底防变黑、横纵全景拼接与高清预览保存/分享）；浏览含视频页面时左下角自动弹出<strong>发现媒体</strong>悬浮胶囊直达嗅探与下载。</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🧪</div>
+          <h3>页面诊断中心与 Cookie 备份</h3>
+          <p>「页面属性」升级为<strong>HTML 源码格式化编辑器 / Console 日志筛选 / 视频嗅探</strong>三合一面板；「Cookie 管理」支持单站 JSON 导入导出及全部多账号存档的一键备份与合并恢复。</p>
+        </div>
+      </div>
+    </section>
+
     <!-- Footer -->
     <footer>
       <p>Auok Browser 自动化脚本引擎 &bull; 打造极致轻快、高效与高自由度的跨平台浏览器体验</p>
     </footer>
   </div>
+  <script>
+    window.__auokOpenAsset = function(name) {
+      if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
+        window.flutter_inappwebview.callHandler('auokNavigateAsset', name);
+        return false;
+      }
+      return true;
+    };
+  </script>
 </body>
 </html>

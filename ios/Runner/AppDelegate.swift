@@ -1,10 +1,12 @@
 import AVFoundation
 import Flutter
+import Photos
 import UIKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
   private let keepAliveChannelName = "com.example.auto_browser/background_keep_alive"
+  private let mediaSaverChannelName = "com.example.auto_browser/media_saver"
   private var isScriptKeepAliveEnabled = false
   private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
   private var silentAudioPlayer: AVAudioPlayer?
@@ -47,11 +49,78 @@ import UIKit
           result(FlutterMethodNotImplemented)
         }
       }
+
+      let mediaChannel = FlutterMethodChannel(
+        name: mediaSaverChannelName,
+        binaryMessenger: controller.binaryMessenger
+      )
+      mediaChannel.setMethodCallHandler { [weak self] call, result in
+        guard let self = self else {
+          result(false)
+          return
+        }
+        switch call.method {
+        case "saveImageToGallery":
+          guard let args = call.arguments as? [String: Any],
+                let typedData = args["bytes"] as? FlutterStandardTypedData else {
+            result(false)
+            return
+          }
+          self.saveImageToPhotoLibrary(data: typedData.data, result: result)
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
     }
 
     registerLifecycleAndAudioObservers()
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  private func saveImageToPhotoLibrary(data: Data, result: @escaping FlutterResult) {
+    let performSave = {
+      PHPhotoLibrary.shared().performChanges({
+        let request = PHAssetCreationRequest.forAsset()
+        request.addResource(with: .photo, data: data, options: nil)
+      }) { success, _ in
+        DispatchQueue.main.async {
+          result(success)
+        }
+      }
+    }
+
+    if #available(iOS 14, *) {
+      let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+      if status == .authorized || status == .limited {
+        performSave()
+      } else if status == .notDetermined {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { newStatus in
+          if newStatus == .authorized || newStatus == .limited {
+            performSave()
+          } else {
+            DispatchQueue.main.async { result(false) }
+          }
+        }
+      } else {
+        result(false)
+      }
+    } else {
+      let status = PHPhotoLibrary.authorizationStatus()
+      if status == .authorized {
+        performSave()
+      } else if status == .notDetermined {
+        PHPhotoLibrary.requestAuthorization { newStatus in
+          if newStatus == .authorized {
+            performSave()
+          } else {
+            DispatchQueue.main.async { result(false) }
+          }
+        }
+      } else {
+        result(false)
+      }
+    }
   }
 
   private func registerLifecycleAndAudioObservers() {
@@ -109,14 +178,12 @@ import UIKit
       return
     }
     if type == .ended {
-      // 通话/语音打断结束后自动重启保活音频
       startSilentAudioKeepAlive()
     }
   }
 
   @objc private func handleAudioRouteChange(_ notification: Notification) {
     guard isScriptKeepAliveEnabled else { return }
-    // 插拔耳机或蓝牙音频设备切换后确保播放不中断
     ensureAudioPlayingIfNeeded()
   }
 
@@ -137,7 +204,6 @@ import UIKit
         let wavData = buildSilentWavData()
         let player = try AVAudioPlayer(data: wavData, fileTypeHint: AVFileType.wav.rawValue)
         player.numberOfLoops = -1
-        // 极微弱非零音量 + .mixWithOthers，人耳不可闻且避免部分系统判定静音断流
         player.volume = 0.001
         player.prepareToPlay()
         silentAudioPlayer = player
@@ -147,7 +213,6 @@ import UIKit
         silentAudioPlayer?.play()
       }
     } catch {
-      // 忽略异常，保留 beginBackgroundTask 作为兜底缓冲
     }
   }
 
@@ -200,12 +265,12 @@ import UIKit
     let chunkSize = 36 + dataSize
 
     var data = Data(capacity: 44 + Int(dataSize))
-    data.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+    data.append(contentsOf: [0x52, 0x49, 0x46, 0x46])
     appendLittleEndian(chunkSize, to: &data)
-    data.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
-    data.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
-    appendLittleEndian(UInt32(16), to: &data)          // Subchunk1Size (PCM)
-    appendLittleEndian(UInt16(1), to: &data)           // AudioFormat = PCM
+    data.append(contentsOf: [0x57, 0x41, 0x56, 0x45])
+    data.append(contentsOf: [0x66, 0x6D, 0x74, 0x20])
+    appendLittleEndian(UInt32(16), to: &data)
+    appendLittleEndian(UInt16(1), to: &data)
     appendLittleEndian(numChannels, to: &data)
     appendLittleEndian(sampleRate, to: &data)
     let byteRate = sampleRate * UInt32(numChannels) * UInt32(bitsPerSample / 8)
@@ -213,10 +278,9 @@ import UIKit
     let blockAlign = numChannels * (bitsPerSample / 8)
     appendLittleEndian(blockAlign, to: &data)
     appendLittleEndian(bitsPerSample, to: &data)
-    data.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+    data.append(contentsOf: [0x64, 0x61, 0x74, 0x61])
     appendLittleEndian(dataSize, to: &data)
 
-    // 写入全零并在稀疏间隔加入 1 LSB 微脉冲（完全听不到，防部分系统判定纯零休眠）
     var pcm = Data(count: Int(dataSize))
     pcm.withUnsafeMutableBytes { rawBuffer in
       guard let ptr = rawBuffer.bindMemory(to: Int16.self).baseAddress else { return }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,8 +16,14 @@ import 'package:auto_browser/providers/browser_provider.dart';
 import 'package:auto_browser/providers/download_provider.dart';
 import 'package:auto_browser/providers/script_provider.dart';
 import 'package:auto_browser/services/background_keep_alive_service.dart';
+import 'package:auto_browser/services/cookie_service.dart';
+import 'package:auto_browser/services/long_screenshot_service.dart';
+import 'package:auto_browser/services/media_sniffer_service.dart';
+import 'package:auto_browser/services/script_executor.dart';
 import 'package:auto_browser/widgets/add_script_dialog.dart';
 import 'package:auto_browser/widgets/browser_settings_dialog.dart';
+import 'package:auto_browser/widgets/browser_view.dart';
+import 'package:auto_browser/widgets/page_info_dialog.dart';
 import 'package:auto_browser/widgets/right_script_panel.dart';
 import 'package:auto_browser/widgets/url_search_overlay.dart';
 import 'package:auto_browser/widgets/window_settings_dialog.dart';
@@ -25,6 +32,8 @@ import 'package:auto_browser/widgets/window_settings_dialog.dart';
 class _FakeWebViewController implements InAppWebViewController {
   final List<InAppWebViewSettings> appliedSettings = [];
   final List<String> evaluatedSources = [];
+  final List<UserScript> addedUserScripts = [];
+  final List<UserScript> removedUserScripts = [];
   int reloadCount = 0;
 
   dynamic Function(String source)? onEvaluateJavascript;
@@ -32,6 +41,17 @@ class _FakeWebViewController implements InAppWebViewController {
   @override
   Future<void> setSettings({required InAppWebViewSettings settings}) async {
     appliedSettings.add(settings);
+  }
+
+  @override
+  Future<void> addUserScript({required UserScript userScript}) async {
+    addedUserScripts.add(userScript);
+  }
+
+  @override
+  Future<bool> removeUserScript({required UserScript userScript}) async {
+    removedUserScripts.add(userScript);
+    return true;
   }
 
   @override
@@ -588,7 +608,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 默认在列表区展示最近 10 条去重历史（site12..site3），不展示更早的 site2/site1
-      expect(find.text('最近访问 (最多10条)'), findsOneWidget);
+      expect(find.text('最近访问'), findsOneWidget);
       expect(find.text('站点12'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('站点3'),
@@ -677,6 +697,466 @@ void main() {
       expect(BackgroundKeepAliveService.isKeepAliveActive, isTrue);
       await BackgroundKeepAliveService.syncExecutionCount(0);
       expect(BackgroundKeepAliveService.isKeepAliveActive, isFalse);
+    });
+
+    test('回归：LongScreenshotService 多帧拼接、安全命名与超长高度缩放保护', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      // 1. 验证文件名安全过滤
+      final name = LongScreenshotService.buildFileName(pageTitle: '测试/页:名*?<>|');
+      expect(name.startsWith('auok_longshot_'), isTrue);
+      expect(name.endsWith('.png'), isTrue);
+      expect(name.contains(':'), isFalse);
+      expect(name.contains('/'), isFalse);
+
+      // 2. 构建两帧 100x200 图像并按第1帧全量(200px) + 第2帧底部增量(120px)拼接成 100x320 PNG
+      Future<ui.Image> makeSolidImage(int w, int h, Color color) async {
+        final recorder = ui.PictureRecorder();
+        final canvas = ui.Canvas(recorder);
+        canvas.drawRect(
+          ui.Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+          ui.Paint()..color = color,
+        );
+        final pic = recorder.endRecording();
+        final img = await pic.toImage(w, h);
+        pic.dispose();
+        return img;
+      }
+
+      final img1 = await makeSolidImage(100, 200, Colors.blue);
+      final img2 = await makeSolidImage(100, 200, Colors.green);
+      addTearDown(() {
+        img1.dispose();
+        img2.dispose();
+      });
+
+      final merged = await LongScreenshotService.stitchSlices([
+        CapturedSlice(image: img1, srcTopPx: 0, sliceHeightPx: 200),
+        CapturedSlice(image: img2, srcTopPx: 80, sliceHeightPx: 120),
+      ]);
+      expect(merged, isNotNull);
+      expect(merged!.width, 100);
+      expect(merged.height, 320);
+      expect(merged.frameCount, 2);
+      // PNG 文件头魔数检查
+      expect(merged.pngBytes.sublist(0, 4), [0x89, 0x50, 0x4E, 0x47]);
+
+      // 3. 验证超长纹理自动缩放保护（总高 15000px > maxCanvasHeightPx=12000 时等比限高）
+      final imgLarge = await makeSolidImage(200, 3000, Colors.red);
+      addTearDown(imgLarge.dispose);
+      final hugeResult = await LongScreenshotService.stitchSlices([
+        for (int i = 0; i < 5; i++)
+          CapturedSlice(image: imgLarge, srcTopPx: 0, sliceHeightPx: 3000),
+      ]);
+      expect(hugeResult, isNotNull);
+      expect(
+        hugeResult!.height,
+        lessThanOrEqualTo(LongScreenshotService.maxCanvasHeightPx),
+      );
+      expect(hugeResult.width, lessThan(200));
+    });
+
+    test('回归：无图模式动态切换同步 addUserScript/removeUserScript 且含首帧透明占位 CSS',
+        () async {
+      final browser = BrowserProvider();
+      addTearDown(browser.dispose);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      final ctrl = _FakeWebViewController();
+      await browser.applyNoImageModeToController(ctrl, true);
+      expect(ctrl.addedUserScripts.length, 1);
+      expect(
+        ctrl.addedUserScripts.first.injectionTime,
+        UserScriptInjectionTime.AT_DOCUMENT_START,
+      );
+      expect(
+        BrowserProvider.buildNoImageModeJs(),
+        contains('data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),
+      );
+
+      await browser.applyNoImageModeToController(ctrl, false);
+      expect(ctrl.removedUserScripts.isNotEmpty, isTrue);
+      expect(ctrl.evaluatedSources.last, contains('data-auok-noimg-src'));
+    });
+
+    test('回归：LongScreenshotService 支持横纵二维网格全景拼接', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      Future<ui.Image> makeSolidImage(int w, int h, Color color) async {
+        final recorder = ui.PictureRecorder();
+        final canvas = ui.Canvas(recorder);
+        canvas.drawRect(
+          ui.Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+          ui.Paint()..color = color,
+        );
+        final pic = recorder.endRecording();
+        final img = await pic.toImage(w, h);
+        pic.dispose();
+        return img;
+      }
+
+      final r0c0 = await makeSolidImage(100, 120, Colors.blue);
+      final r0c1 = await makeSolidImage(100, 120, Colors.orange);
+      final r1c0 = await makeSolidImage(100, 120, Colors.green);
+      final r1c1 = await makeSolidImage(100, 120, Colors.purple);
+      addTearDown(() {
+        r0c0.dispose();
+        r0c1.dispose();
+        r1c0.dispose();
+        r1c1.dispose();
+      });
+
+      final merged = await LongScreenshotService.stitchSlices([
+        CapturedSlice(
+          image: r0c0,
+          srcTopPx: 0,
+          sliceHeightPx: 120,
+          srcLeftPx: 0,
+          sliceWidthPx: 100,
+          dstLeftPx: 0,
+          dstTopPx: 0,
+        ),
+        CapturedSlice(
+          image: r0c1,
+          srcTopPx: 0,
+          sliceHeightPx: 120,
+          srcLeftPx: 40,
+          sliceWidthPx: 60,
+          dstLeftPx: 100,
+          dstTopPx: 0,
+        ),
+        CapturedSlice(
+          image: r1c0,
+          srcTopPx: 50,
+          sliceHeightPx: 70,
+          srcLeftPx: 0,
+          sliceWidthPx: 100,
+          dstLeftPx: 0,
+          dstTopPx: 120,
+        ),
+        CapturedSlice(
+          image: r1c1,
+          srcTopPx: 50,
+          sliceHeightPx: 70,
+          srcLeftPx: 40,
+          sliceWidthPx: 60,
+          dstLeftPx: 100,
+          dstTopPx: 120,
+        ),
+      ]);
+
+      expect(merged, isNotNull);
+      expect(merged!.width, 160);
+      expect(merged.height, 190);
+      expect(merged.frameCount, 4);
+    });
+
+    test('变量计算器：支持四则运算优先级、正则提取与正则替换', () {
+      expect(ScriptExecutor.evaluateMathExpression('(2 + 3) * 4 - 5 / 2'),
+          closeTo(17.5, 1e-9));
+      expect(() => ScriptExecutor.evaluateMathExpression('10 / 0'),
+          throwsFormatException);
+
+      final mathOutcome = ScriptExecutor.computeVariableOperation(
+        operationMode: '四则运算',
+        inputText: '(10 + 5) / 4',
+        decimals: 2,
+      );
+      expect(mathOutcome.success, isTrue);
+      expect(mathOutcome.value, '3.75');
+
+      final extractOutcome = ScriptExecutor.computeVariableOperation(
+        operationMode: '正则提取',
+        inputText: '当前订单编号: SN-987654，状态正常',
+        pattern: r'SN-(\d+)',
+      );
+      expect(extractOutcome.success, isTrue);
+      expect(extractOutcome.value, '987654');
+
+      final replaceOutcome = ScriptExecutor.computeVariableOperation(
+        operationMode: '正则替换',
+        inputText: '¥ 1,299 元',
+        pattern: r'[^\d]',
+        replacement: '',
+      );
+      expect(replaceOutcome.success, isTrue);
+      expect(replaceOutcome.value, '1299');
+    });
+
+    test('群控多开：同步脚本配置到多个窗口及批量开始/暂停/停止隔离生效', () async {
+      final sp = ScriptProvider();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final tab1 = BrowserTab(id: 't1', url: 'https://example.com/1')
+        ..controller = _FakeWebViewController();
+      final tab2 = BrowserTab(id: 't2', url: 'https://example.com/2')
+        ..controller = _FakeWebViewController();
+      final tab3 = BrowserTab(id: 't3', url: 'https://example.com/3')
+        ..controller = _FakeWebViewController();
+
+      tab1.scripts = [
+        Script(
+          type: '间隔时间',
+          params: {'时间间隔-秒': 5},
+        ),
+      ];
+      tab1.executionDelay = 300;
+      tab1.delayTimeUnit = '毫秒';
+      tab1.originalLoopCount = 3;
+      tab1.executionMode = '稳定';
+      tab1.hasCustomExecutionConfig = true;
+      tab1.scriptFilePath = 'daily_checkin.zds';
+
+      final synced = sp.cloneScriptsAndConfigToTabs(
+        sourceTab: tab1,
+        targetTabs: [tab1, tab2, tab3],
+        copyExecutionConfig: true,
+      );
+      expect(synced, 2);
+      expect(tab2.scripts.length, 1);
+      expect(tab3.scripts.length, 1);
+      expect(tab2.executionDelay, 300);
+      expect(tab2.originalLoopCount, 3);
+      expect(tab2.executionMode, '稳定');
+      expect(tab2.scriptFilePath, 'daily_checkin.zds');
+
+      final started = sp.startBatchExecution([tab1, tab2], [tab1, tab2, tab3]);
+      expect(started, 2);
+      expect(tab1.isExecutingScript, isTrue);
+      expect(tab2.isExecutingScript, isTrue);
+      expect(tab3.isExecutingScript, isFalse);
+
+      final paused = sp.pauseOrResumeBatch([tab1, tab2, tab3], pause: true);
+      expect(paused, 2);
+      expect(tab1.isPaused, isTrue);
+      expect(tab2.isPaused, isTrue);
+
+      final stopped = sp.stopBatchExecution([tab1, tab2, tab3]);
+      expect(stopped, 2);
+      expect(tab1.isExecutingScript, isFalse);
+      expect(tab2.isExecutingScript, isFalse);
+    });
+
+    test('全局静音、单窗口覆写与定时任务时刻解析及媒体 URL 识别', () async {
+      final bp = BrowserProvider();
+      addTearDown(bp.dispose);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      final tabA = bp.tabs.first;
+      await bp.toggleGlobalMute(true);
+      expect(bp.isGlobalMuted, isTrue);
+      expect(bp.isMutedForTab(tabA), isTrue);
+
+      tabA.isMuted = false;
+      expect(bp.isMutedForTab(tabA), isFalse);
+      tabA.isMuted = null;
+      await bp.toggleTabMute(tabA);
+      expect(bp.isMutedForTab(tabA), isFalse);
+
+      // 每日定时解析（未过目标时刻当天触发，已过则顺延至次日）
+      final now = DateTime(2026, 5, 1, 10, 30, 0);
+      final later = BrowserTab.computeNextDailyTrigger('23:59:59', now);
+      expect(later, DateTime(2026, 5, 1, 23, 59, 59));
+      final passed = BrowserTab.computeNextDailyTrigger('08:00:00', now);
+      expect(passed, DateTime(2026, 5, 2, 8, 0, 0));
+      expect(BrowserTab.computeNextDailyTrigger('99:00:00', now), isNull);
+
+      // 音视频嗅探正则判定
+      expect(MediaSnifferService.isMediaUrl('https://cdn.example.com/v/a.mp4'),
+          isTrue);
+      expect(
+          MediaSnifferService.isMediaUrl(
+              'https://live.example.com/hls/index.m3u8?token=123'),
+          isTrue);
+      expect(MediaSnifferService.isMediaUrl('https://example.com/logo.png'),
+          isFalse);
+      expect(MediaSnifferService.isMediaUrl('data:video/mp4;base64,AAA'),
+          isFalse);
+    });
+
+    test('Cookie 全部账号存档备份导出与导入合并', () async {
+      final sampleBackup = jsonEncode({
+        '主账号': {
+          'profileName': '主账号',
+          'domain': 'example.com',
+          'createdAt': '2026-05-01T00:00:00Z',
+          'cookies': [
+            {'name': 'sid', 'value': 'abc123', 'domain': '.example.com'},
+          ],
+        },
+        '测试小号': {
+          'profileName': '测试小号',
+          'domain': 'example.com',
+          'createdAt': '2026-05-01T01:00:00Z',
+          'cookies': [
+            {'name': 'sid', 'value': 'xyz789', 'domain': '.example.com'},
+          ],
+        },
+      });
+
+      final imported = await CookieService.importProfilesBackupJson(sampleBackup);
+      expect(imported, 2);
+
+      final exportedRaw = await CookieService.exportAllProfilesBackupJson();
+      final decoded = jsonDecode(exportedRaw) as Map<String, dynamic>;
+      expect(decoded.keys, containsAll(['主账号', '测试小号']));
+    });
+
+    testWidgets('PageInfoDialog 展示源码/Console日志/视频嗅探三标签且 WindowSettingsDialog 支持静音与定时',
+        (tester) async {
+      final tab = BrowserTab(
+        id: 'diag_tab',
+        url: 'https://example.com/video',
+        title: '测试视频页',
+      )
+        ..addConsoleLog('ERROR', 'ReferenceError: foo is not defined')
+        ..addConsoleLog('LOG', 'player ready')
+        ..addDetectedMedia('https://cdn.example.com/movie.m3u8');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PageInfoDialog(
+            title: tab.title,
+            url: tab.url,
+            controller: null,
+            tab: tab,
+            initialTabIndex: 1,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Console 日志 (2)'), findsOneWidget);
+      expect(find.text('视频嗅探 (1)'), findsOneWidget);
+      expect(find.text('ReferenceError: foo is not defined'), findsOneWidget);
+
+      await tester.tap(find.text('视频嗅探 (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('https://cdn.example.com/movie.m3u8'), findsOneWidget);
+
+      final bp = BrowserProvider();
+      addTearDown(bp.dispose);
+      final sp = ScriptProvider();
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<BrowserProvider>.value(value: bp),
+            ChangeNotifierProvider<ScriptProvider>.value(value: sp),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: WindowSettingsDialog(tabIndex: 0),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('静音模式'), findsOneWidget);
+      expect(find.text('定时计划任务'), findsOneWidget);
+    });
+
+    test('内置教程页与基准测试页跳转识别不误拦外部站点且支持三端静态资产映射', () {
+      expect(BrowserView.resolveBuiltinAssetName('file:///test_page.html'),
+          'test_page.html');
+      expect(BrowserView.resolveBuiltinAssetName('test_page.html'),
+          'test_page.html');
+      expect(BrowserView.resolveBuiltinAssetName('file:///guide.html#section1'),
+          'guide.html');
+      expect(
+          BrowserView.resolveBuiltinAssetName(
+              'https://example.com/test_page.html'),
+          isNull);
+      expect(BrowserView.resolveBuiltinAssetName('https://example.com/'),
+          isNull);
+      expect(
+          BrowserView.shouldPreserveVirtualAssetUrl(
+              'file:///guide.html', 'about:blank'),
+          isTrue);
+      expect(
+          BrowserView.shouldPreserveVirtualAssetUrl(
+              'file:///test_page.html', ''),
+          isTrue);
+      expect(
+          BrowserView.shouldPreserveVirtualAssetUrl(
+              'file:///guide.html', 'data:text/html;charset=utf-8;base64,AAA'),
+          isTrue);
+      expect(
+          BrowserView.shouldPreserveVirtualAssetUrl(
+              'file:///guide.html', 'https://example.com'),
+          isFalse);
+    });
+
+    test('长截图拼接对透明底层切片自动填充不透明日间白底防止变黑变夜间', () async {
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      // 模拟未声明 CSS background 的透明背景网页截图切片
+      canvas.drawRect(
+        const ui.Rect.fromLTWH(0, 0, 10, 10),
+        ui.Paint()..color = const ui.Color(0x00000000),
+      );
+      final pic = recorder.endRecording();
+      final transparentSlice = await pic.toImage(20, 20);
+      pic.dispose();
+      addTearDown(transparentSlice.dispose);
+
+      final stitched = await LongScreenshotService.stitchSlices([
+        CapturedSlice(
+          image: transparentSlice,
+          srcTopPx: 0,
+          sliceHeightPx: 20,
+        ),
+      ]);
+      expect(stitched, isNotNull);
+
+      final codec = await ui.instantiateImageCodec(stitched!.pngBytes);
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      addTearDown(frame.image.dispose);
+
+      final rgba =
+          await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      expect(rgba, isNotNull);
+      // 左上角像素应为不透明纯白 (255, 255, 255, 255)
+      expect(rgba!.getUint8(0), 255);
+      expect(rgba.getUint8(1), 255);
+      expect(rgba.getUint8(2), 255);
+      expect(rgba.getUint8(3), 255);
+    });
+
+    testWidgets('PageInfoDialog 支持 HTML 源码逐行缩进格式化及窄屏 PC 完整展示 Console 标签',
+        (tester) async {
+      const compactHtml =
+          '<html lang="zh-CN"><head> <meta charset="UTF-8"> <title>登录 - 帝皇</title> </head><body><div><p>内容</p></div></body></html>';
+      final formatted = PageInfoDialog.formatHtmlSource(compactHtml);
+      expect(formatted, contains('\n  <head>\n    <meta charset="UTF-8">'));
+      expect(formatted, contains('\n    <title>登录 - 帝皇</title>\n  </head>'));
+
+      // 模拟可拖动 PC 窗口收窄至 360px 时三标签与 Console 工具栏零溢出截断
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final tab = BrowserTab(id: 'pc_narrow', url: 'https://example.com')
+        ..addConsoleLog('LOG', 'hello world');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PageInfoDialog(
+            title: '测试页',
+            url: tab.url,
+            controller: null,
+            tab: tab,
+            initialTabIndex: 1,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Console 日志 (1)'), findsOneWidget);
+      expect(find.text('hello world'), findsOneWidget);
+
+      // 切换回「页面源码」标签页，验证源码编辑器的 Scrollbar 与 TextField 正确绑定且无 ScrollPosition 异常
+      await tester.tap(find.text('页面源码'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
     });
   });
 }

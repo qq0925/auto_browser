@@ -59,11 +59,50 @@ class BrowserTab {
 
   String? customUserAgent; // 自定义UA（可为预设键名或完整UA字符串，null表示继承全局设置）
   bool? noImageMode; // 单标签无图模式覆盖：null 跟随全局，true 强制开启，false 强制关闭
+  bool? isMuted; // 单标签静音覆盖：null 跟随全局，true 强制静音，false 强制解除
   String proxyMode; // 代理模式：关闭 / wap代理 / 自定义
   String proxyHost; // 代理服务器地址
   String proxyPort; // 代理服务器端口
   String proxyUsername; // 代理登录用户名
   String proxyPassword; // 代理登录密码
+
+  /// 定时计划任务配置
+  String scheduleMode = '关闭'; // 关闭 / 每日定时 / 倒计时
+  String scheduleTimeText = '00:00:00'; // 每日定时时刻 HH:mm:ss
+  int scheduleDelayMinutes = 30; // 倒计时分钟数
+  bool scheduleRefreshBeforeRun = true; // 触发前是否先刷新页面
+  DateTime? scheduleNextTriggerAt; // 下次计划触发时刻
+  Timer? _scheduleTimer;
+
+  bool get hasActiveSchedule =>
+      scheduleMode != '关闭' && scheduleNextTriggerAt != null;
+
+  /// 页面诊断与媒体嗅探缓冲区（按标签隔离）
+  final List<String> detectedMediaUrls = [];
+  final List<({DateTime time, String level, String message})> consoleLogs = [];
+
+  void addDetectedMedia(String mediaUrl) {
+    final trimmed = mediaUrl.trim();
+    if (trimmed.isEmpty) return;
+    if (!detectedMediaUrls.contains(trimmed)) {
+      detectedMediaUrls.insert(0, trimmed);
+      if (detectedMediaUrls.length > 100) {
+        detectedMediaUrls.removeLast();
+      }
+    }
+  }
+
+  void addConsoleLog(String level, String message) {
+    consoleLogs.add((time: DateTime.now(), level: level, message: message));
+    if (consoleLogs.length > 200) {
+      consoleLogs.removeAt(0);
+    }
+  }
+
+  void clearPageDiagnostics() {
+    detectedMediaUrls.clear();
+    consoleLogs.clear();
+  }
 
   /// 是否已启用有效代理配置
   bool get hasProxy => resolvedProxyAddress != null;
@@ -249,11 +288,16 @@ class BrowserTab {
     this.customName,
     this.customUserAgent,
     this.noImageMode,
+    this.isMuted,
     this.proxyMode = '关闭',
     this.proxyHost = '',
     this.proxyPort = '',
     this.proxyUsername = '',
     this.proxyPassword = '',
+    this.scheduleMode = '关闭',
+    this.scheduleTimeText = '00:00:00',
+    this.scheduleDelayMinutes = 30,
+    this.scheduleRefreshBeforeRun = true,
   });
 
   void setController(InAppWebViewController newController) {
@@ -291,6 +335,70 @@ class BrowserTab {
     _autoRefreshTimer = null;
 
     isAutoRefreshActive = false;
+  }
+
+  /// 解析 HH:mm[:ss] 并计算下一次触发时刻
+  static DateTime? computeNextDailyTrigger(String timeText, DateTime now) {
+    final parts = timeText.trim().split(':');
+    if (parts.length < 2 || parts.length > 3) return null;
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final s = parts.length == 3 ? int.tryParse(parts[2]) : 0;
+    if (h == null || m == null || s == null) return null;
+    if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) return null;
+    var candidate = DateTime(now.year, now.month, now.day, h, m, s);
+    if (!candidate.isAfter(now)) {
+      candidate = candidate.add(const Duration(days: 1));
+    }
+    return candidate;
+  }
+
+  /// 启动或重置当前标签页的定时脚本触发器
+  void startScheduleTask(void Function(BrowserTab tab) onTrigger) {
+    cancelScheduleTask(resetConfig: false);
+    if (scheduleMode == '关闭') {
+      scheduleNextTriggerAt = null;
+      return;
+    }
+
+    final now = DateTime.now();
+    DateTime? targetTime;
+    if (scheduleMode == '每日定时') {
+      targetTime = computeNextDailyTrigger(scheduleTimeText, now);
+    } else if (scheduleMode == '倒计时') {
+      final mins = scheduleDelayMinutes < 1 ? 1 : scheduleDelayMinutes;
+      targetTime = now.add(Duration(minutes: mins));
+    }
+    if (targetTime == null) {
+      scheduleMode = '关闭';
+      scheduleNextTriggerAt = null;
+      return;
+    }
+
+    scheduleNextTriggerAt = targetTime;
+    final waitDuration = targetTime.difference(now);
+    _scheduleTimer = Timer(waitDuration, () {
+      _scheduleTimer = null;
+      if (scheduleMode == '每日定时') {
+        // 触发后自动排期次日同一时刻，实现每日自动化签到闭环
+        onTrigger(this);
+        startScheduleTask(onTrigger);
+      } else {
+        scheduleMode = '关闭';
+        scheduleNextTriggerAt = null;
+        onTrigger(this);
+      }
+    });
+  }
+
+  /// 取消定时计划任务
+  void cancelScheduleTask({bool resetConfig = true}) {
+    _scheduleTimer?.cancel();
+    _scheduleTimer = null;
+    scheduleNextTriggerAt = null;
+    if (resetConfig) {
+      scheduleMode = '关闭';
+    }
   }
 }
 

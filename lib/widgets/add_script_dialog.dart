@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import '../providers/script_provider.dart';
 import '../providers/browser_provider.dart';
 import '../models/script.dart';
+import '../services/script_executor.dart';
+import '../theme/app_dialog_theme.dart';
 import 'package:file_picker/file_picker.dart';
 import 'dart:io';
 import 'dart:convert';
@@ -24,19 +26,21 @@ class _DialogTheme {
   final Color dropdownColor;
 
   _DialogTheme({required this.isDarkMode})
-      : backgroundColor = isDarkMode ? const Color(0xFF1A2332) : Colors.white,
+      : backgroundColor = isDarkMode ? const Color(0xFF1E222A) : Colors.white,
         headerColor =
-            isDarkMode ? const Color(0xFF0D1B2A) : const Color(0xFFF5F5F5),
-        textColor = isDarkMode ? Colors.white : Colors.black87,
-        labelColor = isDarkMode ? Colors.white70 : Colors.black54,
-        inputFillColor = isDarkMode
-            ? Colors.white.withValues(alpha: 0.05)
-            : Colors.grey.shade100,
-        borderColor = isDarkMode ? Colors.white24 : Colors.grey.shade300,
-        iconColor = isDarkMode ? Colors.white : Colors.black54,
+            isDarkMode ? const Color(0xFF252A34) : const Color(0xFFF6F8FA),
+        textColor = isDarkMode ? Colors.white : const Color(0xFF1F2329),
+        labelColor = isDarkMode ? Colors.white70 : const Color(0xFF646A73),
+        inputFillColor =
+            isDarkMode ? const Color(0xFF313744) : const Color(0xFFEEF1F5),
+        borderColor = isDarkMode
+            ? Colors.white.withValues(alpha: 0.14)
+            : Colors.black.withValues(alpha: 0.12),
+        iconColor = isDarkMode ? Colors.white70 : const Color(0xFF646A73),
         hintColor = isDarkMode ? Colors.white38 : Colors.black38,
-        tileColor = isDarkMode ? Colors.white10 : Colors.grey.shade100,
-        dropdownColor = isDarkMode ? const Color(0xFF2C2C2C) : Colors.white;
+        tileColor =
+            isDarkMode ? const Color(0xFF282D37) : const Color(0xFFF7F8FA),
+        dropdownColor = isDarkMode ? const Color(0xFF282D37) : Colors.white;
 }
 
 class _ScriptTypeMeta {
@@ -135,6 +139,7 @@ class _AddScriptDialogState extends State<AddScriptDialog> {
     '设置Cookie',
     '清除Cookie',
     '提取文字',
+    '变量计算',
   ];
 
   static final Map<String, _ScriptTypeMeta> _scriptTypeMetas = {
@@ -163,6 +168,7 @@ class _AddScriptDialogState extends State<AddScriptDialog> {
     '设置Cookie': _ScriptTypeMeta('数据管理', Icons.cookie_outlined, 'szcookie,setcookie,shezhi'),
     '清除Cookie': _ScriptTypeMeta('数据管理', Icons.remove_circle_outline, 'qccookie,clearcookie,qingchu'),
     '提取文字': _ScriptTypeMeta('数据管理', Icons.text_snippet_outlined, 'tqwz,extract,scrape,tiqu'),
+    '变量计算': _ScriptTypeMeta('数据管理', Icons.calculate_outlined, 'bljs,calc,regex,math,variable,jisuan'),
   };
 
   Future<void> _openScriptTypeSelector() async {
@@ -206,6 +212,17 @@ class _AddScriptDialogState extends State<AddScriptDialog> {
       TextEditingController(text: 'text');
   final TextEditingController _extractVarNameController =
       TextEditingController();
+
+  // 变量计算 / 正则计算器 fields
+  String _calcMode = '四则运算';
+  final TextEditingController _calcExprController = TextEditingController();
+  final TextEditingController _calcPatternController = TextEditingController();
+  final TextEditingController _calcReplaceController = TextEditingController();
+  final TextEditingController _calcDecimalsController =
+      TextEditingController(text: '-1');
+  final TextEditingController _calcTargetVarController =
+      TextEditingController();
+  String? _calcPreviewResult;
 
   // Cookie fields
   final TextEditingController _cookieProfileNameController =
@@ -395,6 +412,18 @@ class _AddScriptDialogState extends State<AddScriptDialog> {
       }
       _extractVarNameController.text = (params['变量名'] ?? '').toString();
 
+      final loadedCalcMode = (params['运算方式'] ?? '四则运算').toString();
+      _calcMode = const ['四则运算', '正则提取', '正则替换', '字符串拼接']
+              .contains(loadedCalcMode)
+          ? loadedCalcMode
+          : '四则运算';
+      _calcExprController.text = (params['表达式'] ?? '').toString();
+      _calcPatternController.text = (params['正则'] ?? '').toString();
+      _calcReplaceController.text = (params['替换文本'] ?? '').toString();
+      _calcDecimalsController.text = (params['保留小数'] ?? '-1').toString();
+      _calcTargetVarController.text =
+          (params['目标变量'] ?? params['变量名'] ?? '').toString();
+
       if (params['执行每个脚本前执行'] != null) {
         _beforeScript =
             Script.fromUserMap(Map<String, dynamic>.from(params['执行每个脚本前执行']));
@@ -457,6 +486,11 @@ class _AddScriptDialogState extends State<AddScriptDialog> {
     _extractRegexController.dispose();
     _extractAttributeController.dispose();
     _extractVarNameController.dispose();
+    _calcExprController.dispose();
+    _calcPatternController.dispose();
+    _calcReplaceController.dispose();
+    _calcDecimalsController.dispose();
+    _calcTargetVarController.dispose();
     _cookieProfileNameController.dispose();
     _cookieNameController.dispose();
     _cookieValueController.dispose();
@@ -487,21 +521,19 @@ class _AddScriptDialogState extends State<AddScriptDialog> {
         context.select<BrowserProvider, bool>((p) => p.isDarkMode);
 
     // Theme Colors
-    final backgroundColor = isDarkMode ? const Color(0xFF1A2332) : Colors.white;
-    final headerColor =
-        isDarkMode ? const Color(0xFF0D1B2A) : const Color(0xFFF5F5F5);
-    final textColor = isDarkMode ? Colors.white : Colors.black87;
-    final labelColor = isDarkMode ? Colors.white70 : Colors.black54;
-    final inputFillColor = isDarkMode
-        ? Colors.white.withValues(alpha: 0.05)
-        : Colors.grey.shade100;
-    final borderColor = isDarkMode ? Colors.white24 : Colors.grey.shade300;
-    final iconColor = isDarkMode ? Colors.white : Colors.black54;
+    final appTheme = AppDialogTheme.of(context, isDarkOverride: isDarkMode);
+    final backgroundColor = appTheme.surfaceBg;
+    final headerColor = appTheme.headerBg;
+    final textColor = appTheme.textPrimary;
+    final labelColor = appTheme.textSecondary;
+    final inputFillColor = appTheme.inputBg;
+    final borderColor = appTheme.borderColor;
+    final iconColor = appTheme.textSecondary;
 
     return Dialog(
       backgroundColor: backgroundColor,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(AppDialogTheme.dialogRadius),
       ),
       child: Container(
         width: 500,
@@ -515,8 +547,8 @@ class _AddScriptDialogState extends State<AddScriptDialog> {
               decoration: BoxDecoration(
                 color: headerColor,
                 borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(12),
-                  topRight: Radius.circular(12),
+                  topLeft: Radius.circular(AppDialogTheme.dialogRadius),
+                  topRight: Radius.circular(AppDialogTheme.dialogRadius),
                 ),
                 border: Border(bottom: BorderSide(color: borderColor)),
               ),
@@ -939,9 +971,122 @@ class _AddScriptDialogState extends State<AddScriptDialog> {
               '例如: orderId，后续步骤可用 \${orderId} 动态引用'),
         ];
 
+      case '变量计算':
+        return [
+          _buildDropdownRow(
+            '运算方式',
+            _calcMode,
+            const ['四则运算', '正则提取', '正则替换', '字符串拼接'],
+            (val) {
+              if (val != null) {
+                setState(() {
+                  _calcMode = val;
+                  _calcPreviewResult = null;
+                });
+              }
+            },
+          ),
+          _buildFieldRow(
+            _calcMode == '四则运算' ? '计算表达式' : '输入源内容',
+            _calcExprController,
+            _calcMode == '四则运算'
+                ? '如: (\${price} * 2 + 10) / 3'
+                : '支持直接引用变量，如: \${rawText}',
+            required: true,
+          ),
+          if (_calcMode == '正则提取' || _calcMode == '正则替换')
+            _buildFieldRow(
+              '正则表达式',
+              _calcPatternController,
+              _calcMode == '正则提取' ? r'如: 订单[:：]\s*(\d+)' : r'如: \s+',
+              required: true,
+            ),
+          if (_calcMode == '正则替换')
+            _buildFieldRow('替换为', _calcReplaceController, '留空表示删除匹配内容'),
+          if (_calcMode == '四则运算')
+            _buildFieldRow('保留小数位', _calcDecimalsController, '-1 (自动)',
+                hint: '-1 自动格式化，0 取整，2 保留两位小数'),
+          _buildFieldRow(
+            '保存至变量',
+            _calcTargetVarController,
+            '如: total，后续可用 \${total} 引用',
+            required: true,
+          ),
+          _buildCalcPreviewPanel(),
+        ];
+
       default:
         return [];
     }
+  }
+
+  /// 构建「变量计算」内置公式/正则试算器卡片
+  Widget _buildCalcPreviewPanel() {
+    return Container(
+      margin: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: _theme.tileColor,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: _theme.borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.science_outlined, size: 15, color: Colors.blue),
+              const SizedBox(width: 6),
+              Text(
+                '公式 / 正则试算器（含 \${var} 时将自动代以示例 10）',
+                style: TextStyle(color: _theme.labelColor, fontSize: 11.5),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () {
+                  final sampleExpr = _calcExprController.text
+                      .replaceAll(RegExp(r'\$\{[^}]+\}'), '10');
+                  final decimals =
+                      int.tryParse(_calcDecimalsController.text.trim()) ?? -1;
+                  final outcome = ScriptExecutor.computeVariableOperation(
+                    operationMode: _calcMode,
+                    inputText: sampleExpr,
+                    pattern: _calcPatternController.text,
+                    replacement: _calcReplaceController.text,
+                    decimals: decimals,
+                  );
+                  setState(() {
+                    _calcPreviewResult = outcome.success
+                        ? '试算结果: ${outcome.value}'
+                        : '错误: ${outcome.message}';
+                  });
+                },
+                icon: const Icon(Icons.play_arrow_rounded, size: 15),
+                label: const Text('试算一下', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          if (_calcPreviewResult != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              _calcPreviewResult!,
+              style: TextStyle(
+                color: _calcPreviewResult!.startsWith('错误')
+                    ? Colors.redAccent
+                    : Colors.greenAccent.shade700,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   /// 构建「提取文字」顶部主配置区：切换「元素选择器」与「前后文截取」两种模式
@@ -3466,6 +3611,40 @@ class _AddScriptDialogState extends State<AddScriptDialog> {
         }
         break;
 
+      case '变量计算':
+        final targetVar = _calcTargetVarController.text.trim();
+        final expr = _calcExprController.text.trim();
+        if (expr.isEmpty) {
+          _showSimpleNoticeDialog('提示', '请填写计算表达式或输入源内容');
+          return;
+        }
+        if (targetVar.isEmpty) {
+          _showSimpleNoticeDialog('提示', '请填写保存至的变量名');
+          return;
+        }
+        if ((_calcMode == '正则提取' || _calcMode == '正则替换') &&
+            _calcPatternController.text.isEmpty) {
+          _showSimpleNoticeDialog('提示', '请填写正则表达式');
+          return;
+        }
+        params['运算方式'] = _calcMode;
+        params['表达式'] = expr;
+        params['目标变量'] = targetVar;
+        if (_calcMode == '正则提取' || _calcMode == '正则替换') {
+          params['正则'] = _calcPatternController.text;
+        }
+        if (_calcMode == '正则替换') {
+          params['替换文本'] = _calcReplaceController.text;
+        }
+        if (_calcMode == '四则运算') {
+          params['保留小数'] =
+              int.tryParse(_calcDecimalsController.text.trim()) ?? -1;
+        }
+        if (_delayController.text.isNotEmpty) {
+          params['执行延迟'] = _convertDelayToMilliseconds();
+        }
+        break;
+
       default:
         // For other types, just save delay if present
         if (_delayController.text.isNotEmpty) {
@@ -3546,6 +3725,7 @@ class _ScriptTypePopupMenuDialog extends StatelessWidget {
       '逻辑脚本-时间对比',
       '逻辑脚本-数值对比',
       '提取文字',
+      '变量计算',
       '设置Cookie',
       '清除Cookie',
       '自定义JS',

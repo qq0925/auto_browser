@@ -611,6 +611,14 @@ class ScriptExecutor {
         final ok = await _executeClearCookie(controller!, script, onStatusChanged);
         return _StepExecutionResult(success: ok);
 
+      case "变量计算":
+        final ok = _executeVariableOperation(
+          script,
+          onStatusChanged,
+          variables: variables,
+        );
+        return _StepExecutionResult(success: ok);
+
       default:
         return const _StepExecutionResult(success: true);
     }
@@ -2250,7 +2258,7 @@ class ScriptExecutor {
             const imageKeyword = ($imageSrcJson).toLowerCase();
             if (imageKeyword) {
               images = images.filter(img => {
-                const src = (img.src || '').toLowerCase();
+                const src = (img.getAttribute('data-auok-noimg-src') || img.src || '').toLowerCase();
                 const alt = (img.alt || '').toLowerCase();
                 const title = (img.title || '').toLowerCase();
                 return src.includes(imageKeyword) || alt.includes(imageKeyword) || title.includes(imageKeyword);
@@ -3373,6 +3381,103 @@ class ScriptExecutor {
     }
   }
 
+  /// 对数字表达式执行安全四则运算（支持 + - * / % 括号及一元正负号）
+  static double evaluateMathExpression(String expression) {
+    return _MathExprParser(expression).parse();
+  }
+
+  /// 对变量执行数学计算、正则提取/替换或字符串拼接/截取，返回执行结果与提示
+  static ({bool success, String value, String message}) computeVariableOperation({
+    required String operationMode,
+    required String inputText,
+    String pattern = '',
+    String replacement = '',
+    int decimals = -1,
+  }) {
+    try {
+      if (operationMode == '四则运算') {
+        final raw = evaluateMathExpression(inputText);
+        final String formatted;
+        if (decimals >= 0) {
+          formatted = raw.toStringAsFixed(decimals);
+        } else if (raw == raw.roundToDouble() && raw.abs() < 1e15) {
+          formatted = raw.toInt().toString();
+        } else {
+          formatted = raw
+              .toStringAsFixed(6)
+              .replaceFirst(RegExp(r'0+$'), '')
+              .replaceFirst(RegExp(r'\.$'), '');
+        }
+        return (success: true, value: formatted, message: formatted);
+      } else if (operationMode == '正则提取') {
+        if (pattern.isEmpty) {
+          return (success: false, value: inputText, message: '正则表达式不能为空');
+        }
+        final extracted = applyExtractRegex(inputText, pattern);
+        return (
+          success: true,
+          value: extracted.value,
+          message: extracted.matched ? extracted.value : '正则未匹配，保留原值',
+        );
+      } else if (operationMode == '正则替换') {
+        if (pattern.isEmpty) {
+          return (success: false, value: inputText, message: '正则表达式不能为空');
+        }
+        final reg = RegExp(pattern, multiLine: true);
+        final replaced = inputText.replaceAll(reg, replacement);
+        return (success: true, value: replaced, message: replaced);
+      } else {
+        // 默认：字符串拼接/直接赋值
+        return (success: true, value: inputText, message: inputText);
+      }
+    } on FormatException catch (e) {
+      return (success: false, value: '', message: '计算失败: ${e.message}');
+    } catch (e) {
+      return (success: false, value: '', message: '计算失败: $e');
+    }
+  }
+
+  bool _executeVariableOperation(
+    Script script,
+    Function(ScriptStatus status, String? message, double? progress)?
+        onStatusChanged, {
+    Map<String, String>? variables,
+  }) {
+    final params = script.params;
+    final targetVar = (params['目标变量'] ?? params['变量名'] ?? '').toString().trim();
+    if (targetVar.isEmpty) {
+      onStatusChanged?.call(ScriptStatus.failure, '请填写目标变量名', null);
+      return false;
+    }
+    final mode = (params['运算方式'] ?? '四则运算').toString().trim();
+    final inputExpr = (params['表达式'] ?? '').toString();
+    final pattern = (params['正则'] ?? '').toString();
+    final replacement = (params['替换文本'] ?? '').toString();
+    final decimals = int.tryParse((params['保留小数'] ?? '-1').toString()) ?? -1;
+
+    final outcome = computeVariableOperation(
+      operationMode: mode,
+      inputText: inputExpr,
+      pattern: pattern,
+      replacement: replacement,
+      decimals: decimals,
+    );
+    if (!outcome.success) {
+      onStatusChanged?.call(ScriptStatus.failure, outcome.message, null);
+      return false;
+    }
+
+    if (variables != null) {
+      variables[targetVar] = outcome.value;
+    }
+    onStatusChanged?.call(
+      ScriptStatus.notification,
+      '变量计算: \$$targetVar = ${outcome.value}',
+      null,
+    );
+    return true;
+  }
+
   /// 递归解析脚本参数中的动态变量引用（将 ${varName} 替换为对应值）
   Script _resolveVariables(Script original, Map<String, String>? vars) {
     if (vars == null || vars.isEmpty) return original;
@@ -3429,4 +3534,109 @@ class ScriptExecutor {
         cacheOwner: cacheOwner,
         now: now,
       );
+}
+
+class _MathExprParser {
+  final String cleaned;
+  int pos = 0;
+
+  _MathExprParser(String expression)
+      : cleaned = expression.replaceAll(RegExp(r'\s+'), '');
+
+  double parse() {
+    if (cleaned.isEmpty) {
+      throw const FormatException('运算表达式不能为空');
+    }
+    final result = _parseExpression();
+    if (pos != cleaned.length) {
+      throw FormatException('意外的多余字符 "${cleaned.substring(pos)}"');
+    }
+    return result;
+  }
+
+  double _parseExpression() {
+    double value = _parseTerm();
+    while (pos < cleaned.length) {
+      final ch = cleaned[pos];
+      if (ch == '+') {
+        pos++;
+        value += _parseTerm();
+      } else if (ch == '-') {
+        pos++;
+        value -= _parseTerm();
+      } else {
+        break;
+      }
+    }
+    return value;
+  }
+
+  double _parseTerm() {
+    double value = _parseFactor();
+    while (pos < cleaned.length) {
+      final ch = cleaned[pos];
+      if (ch == '*') {
+        pos++;
+        value *= _parseFactor();
+      } else if (ch == '/') {
+        pos++;
+        final divisor = _parseFactor();
+        if (divisor == 0) {
+          throw const FormatException('除数不能为 0');
+        }
+        value /= divisor;
+      } else if (ch == '%') {
+        pos++;
+        final mod = _parseFactor();
+        if (mod == 0) {
+          throw const FormatException('取模除数不能为 0');
+        }
+        value %= mod;
+      } else {
+        break;
+      }
+    }
+    return value;
+  }
+
+  double _parseFactor() {
+    if (pos >= cleaned.length) {
+      throw const FormatException('表达式不完整');
+    }
+    if (cleaned[pos] == '+') {
+      pos++;
+      return _parseFactor();
+    }
+    if (cleaned[pos] == '-') {
+      pos++;
+      return -_parseFactor();
+    }
+    if (cleaned[pos] == '(') {
+      pos++;
+      final val = _parseExpression();
+      if (pos >= cleaned.length || cleaned[pos] != ')') {
+        throw const FormatException('缺少右括号 )');
+      }
+      pos++;
+      return val;
+    }
+    final start = pos;
+    bool seenDot = false;
+    while (pos < cleaned.length) {
+      final code = cleaned.codeUnitAt(pos);
+      final isDigit = code >= 48 && code <= 57;
+      if (isDigit) {
+        pos++;
+      } else if (cleaned[pos] == '.' && !seenDot) {
+        seenDot = true;
+        pos++;
+      } else {
+        break;
+      }
+    }
+    if (pos == start) {
+      throw FormatException('无效字符 "${cleaned[pos]}"');
+    }
+    return double.parse(cleaned.substring(start, pos));
+  }
 }

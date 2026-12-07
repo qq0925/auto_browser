@@ -19,6 +19,7 @@ class RightScriptPanel extends StatelessWidget {
   final VoidCallback onExecute;
   final VoidCallback onLoad;
   final VoidCallback? onRecordScript; // Optional callback for recording
+  final VoidCallback? onPickElement; // Optional callback for DOM picker
 
   const RightScriptPanel({
     super.key,
@@ -27,6 +28,7 @@ class RightScriptPanel extends StatelessWidget {
     required this.onExecute,
     required this.onLoad,
     this.onRecordScript,
+    this.onPickElement,
   });
 
   /// 脚本运行或暂停期间禁止修改列表与运行参数，避免索引错位或循环状态分裂
@@ -249,40 +251,73 @@ class RightScriptPanel extends StatelessWidget {
                 // Divider (Subtle)
                 const Divider(height: 1, color: Colors.white12),
 
-                // Add Script Button
-                InkWell(
-                  onTap: () {
-                    if (_guardNotExecuting(context, scriptProvider)) {
-                      onAddScript();
-                    }
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          scriptProvider.isExecuting
-                              ? Icons.lock_outline
-                              : Icons.add_circle_outline,
-                          color: scriptProvider.isExecuting
-                              ? Colors.white54
-                              : Colors.white,
-                          size: 18,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          '添加脚本',
-                          style: TextStyle(
-                            color: scriptProvider.isExecuting
-                                ? Colors.white54
-                                : Colors.white,
-                            fontSize: 12,
+                // Add Script & Picker Row
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () {
+                          if (_guardNotExecuting(context, scriptProvider)) {
+                            onAddScript();
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                scriptProvider.isExecuting
+                                    ? Icons.lock_outline
+                                    : Icons.add_circle_outline,
+                                color: scriptProvider.isExecuting
+                                    ? Colors.white54
+                                    : Colors.white,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '添加脚本',
+                                style: TextStyle(
+                                  color: scriptProvider.isExecuting
+                                      ? Colors.white54
+                                      : Colors.white,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
+                      ),
                     ),
-                  ),
+                    if (onPickElement != null)
+                      Tooltip(
+                        message: '网页元素拾取器',
+                        child: InkWell(
+                          onTap: () {
+                            if (_guardNotExecuting(context, scriptProvider)) {
+                              onPickElement!();
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 12),
+                            decoration: const BoxDecoration(
+                              border: Border(
+                                left: BorderSide(color: Colors.white12),
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.my_location_rounded,
+                              size: 16,
+                              color: scriptProvider.isExecuting
+                                  ? Colors.white38
+                                  : Colors.lightBlueAccent,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -1262,12 +1297,23 @@ class RightScriptPanel extends StatelessWidget {
                 try {
                   final content = await rootBundle.loadString('assets/guide.html');
                   if (context.mounted) {
-                    final tab = Provider.of<BrowserProvider>(context, listen: false).currentTab;
-                    await tab?.controller?.loadData(
+                    final bp = Provider.of<BrowserProvider>(context, listen: false);
+                    final tab = bp.currentTab;
+                    if (tab != null) {
+                      tab.url = 'file:///guide.html';
+                      tab.title = 'Auok 浏览器 - 脚本使用教程';
+                      final idx = bp.tabs.indexOf(tab);
+                      if (idx != -1) {
+                        bp.updateTabInfo(idx, tab.url, tab.title);
+                      }
+                      await tab.controller?.loadData(
                         data: content,
                         mimeType: 'text/html',
                         encoding: 'utf-8',
-                        baseUrl: WebUri('file:///guide.html'));
+                        baseUrl: WebUri('file:///guide.html'),
+                        historyUrl: WebUri('file:///guide.html'),
+                      );
+                    }
                   }
                 } catch (e) {
                   debugPrint('Load guide.html failed: $e');
@@ -1276,12 +1322,23 @@ class RightScriptPanel extends StatelessWidget {
                 try {
                   final content = await rootBundle.loadString('assets/test_page.html');
                   if (context.mounted) {
-                    final tab = Provider.of<BrowserProvider>(context, listen: false).currentTab;
-                    await tab?.controller?.loadData(
+                    final bp = Provider.of<BrowserProvider>(context, listen: false);
+                    final tab = bp.currentTab;
+                    if (tab != null) {
+                      tab.url = 'file:///test_page.html';
+                      tab.title = 'Auok 脚本引擎全功能交互式测试基准页';
+                      final idx = bp.tabs.indexOf(tab);
+                      if (idx != -1) {
+                        bp.updateTabInfo(idx, tab.url, tab.title);
+                      }
+                      await tab.controller?.loadData(
                         data: content,
                         mimeType: 'text/html',
                         encoding: 'utf-8',
-                        baseUrl: WebUri('file:///test_page.html'));
+                        baseUrl: WebUri('file:///test_page.html'),
+                        historyUrl: WebUri('file:///test_page.html'),
+                      );
+                    }
                   }
                 } catch (e) {
                   debugPrint('Load test_page.html failed: $e');

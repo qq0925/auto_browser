@@ -8,8 +8,11 @@ import 'dart:io';
 import '../models/browser_tab.dart';
 import '../providers/browser_provider.dart';
 import '../providers/script_provider.dart';
+import '../services/element_picker_service.dart';
+import '../services/media_sniffer_service.dart';
 import '../services/script_executor.dart';
 import 'download_confirm_dialog.dart';
+import 'page_info_dialog.dart';
 import '../utils/welcome_manager.dart';
 
 class BrowserView extends StatefulWidget {
@@ -22,6 +25,40 @@ class BrowserView extends StatefulWidget {
     this.isActive = true,
   });
 
+  /// 解析内置资产页面名称（guide.html / test_page.html），避免本地或相对 URL 在三端加载空白
+  static String? resolveBuiltinAssetName(String rawUrl) {
+    final trimmed = rawUrl.trim().toLowerCase();
+    if (trimmed.isEmpty) return null;
+    final clean = trimmed.split('#').first.split('?').first;
+    final uri = Uri.tryParse(clean);
+    final scheme = uri?.scheme ?? '';
+    final isLocalOrRelative =
+        scheme.isEmpty || scheme == 'file' || scheme == 'about';
+    if (!isLocalOrRelative) return null;
+    if (clean == 'test_page.html' || clean.endsWith('/test_page.html')) {
+      return 'test_page.html';
+    }
+    if (clean == 'guide.html' || clean.endsWith('/guide.html')) {
+      return 'guide.html';
+    }
+    return null;
+  }
+
+  /// 判断是否应当保留当前内置虚拟页地址（防止 WebView2 loadData 产生空/about:blank/data: 回调覆盖真实页面并误触发欢迎页重载）
+  static bool shouldPreserveVirtualAssetUrl(
+    String currentTabUrl,
+    String incomingUrl,
+  ) {
+    final curAsset = resolveBuiltinAssetName(currentTabUrl);
+    final curIsWelcome = currentTabUrl == 'file:///welcome.html' ||
+        currentTabUrl == 'file:///welcome_2.html';
+    if (curAsset == null && !curIsWelcome) return false;
+    final incoming = incomingUrl.trim();
+    return incoming.isEmpty ||
+        incoming == 'about:blank' ||
+        incoming.startsWith('data:text/html');
+  }
+
   @override
   State<BrowserView> createState() => _BrowserViewState();
 }
@@ -31,6 +68,59 @@ class _BrowserViewState extends State<BrowserView> {
   String _activeProxyAddr = '';
   bool _isPreparingProxyEnv = false;
   DateTime? _lastWelcomeLoadAt;
+  DateTime? _lastAssetLoadAt;
+  String? _lastLoadedAssetName;
+  bool _hideMediaFloatPill = false;
+
+  /// 通过 rootBundle 加载内置静态网页（解决 file:///guide.html 等相对路径在三端跳转空白的问题）
+  Future<bool> _loadBuiltinAssetByName(
+    InAppWebViewController controller,
+    String rawName,
+  ) async {
+    final normalized = rawName.trim().toLowerCase();
+    if (normalized.contains('welcome')) {
+      widget.tab.url = 'file:///welcome.html';
+      _loadWelcomePage(controller);
+      return true;
+    }
+    String? assetFile;
+    String title = '';
+    if (normalized.contains('test_page')) {
+      assetFile = 'test_page.html';
+      title = 'Auok 脚本引擎全功能交互式测试基准页';
+    } else if (normalized.contains('guide')) {
+      assetFile = 'guide.html';
+      title = 'Auok 浏览器 - 脚本使用教程';
+    }
+    if (assetFile == null) return false;
+
+    try {
+      _lastAssetLoadAt = DateTime.now();
+      _lastLoadedAssetName = assetFile;
+      final content = await rootBundle.loadString('assets/$assetFile');
+      if (!mounted) return false;
+      final targetUrl = 'file:///$assetFile';
+      widget.tab.url = targetUrl;
+      widget.tab.title = title;
+      final bp = context.read<BrowserProvider>();
+      final idx = bp.tabs.indexOf(widget.tab);
+      if (idx != -1) {
+        bp.updateTabInfo(idx, targetUrl, title);
+      }
+      _lastAssetLoadAt = DateTime.now();
+      await controller.loadData(
+        data: content,
+        mimeType: 'text/html',
+        encoding: 'utf-8',
+        baseUrl: WebUri(targetUrl),
+        historyUrl: WebUri(targetUrl),
+      );
+      return true;
+    } catch (e) {
+      debugPrint('加载内置网页 $assetFile 失败: $e');
+      return false;
+    }
+  }
 
   /// 加载双屏起始页并记录时间戳，防止 onUpdateVisitedHistory 短时重入导致二次闪烁重载
   void _loadWelcomePage(InAppWebViewController controller) {
@@ -211,64 +301,19 @@ class _BrowserViewState extends State<BrowserView> {
       ));
     }
 
-    // 无图模式：文档解析前阻止背景图片及桌面端 <img> 网络请求（保留 alt 与点击区域不破坏脚本操作）
+    // 无图模式：复用全局一致的 AT_DOCUMENT_START 首帧屏蔽脚本（0ms 拦截闪现）
     if (isNoImage) {
-      initialScripts.add(UserScript(
-        source: '''
-          (function() {
-            try {
-              var href = window.location.href || '';
-              if (href.indexOf('welcome.html') !== -1 || href.indexOf('welcome_2.html') !== -1 || href.indexOf('test.txsj.ink') !== -1 || href.indexOf('about:blank') !== -1 || href.indexOf('about:srcdoc') !== -1) {
-                return;
-              }
-              var style = document.createElement('style');
-              style.id = '_auok_no_image_style';
-              style.textContent = '* { background-image: none !important; } picture > source { display: none !important; }';
-              (document.head || document.documentElement).appendChild(style);
-
-              if (${Platform.isWindows ? 'true' : 'false'}) {
-                var stripImg = function(img) {
-                  if (!img || img.tagName !== 'IMG') return;
-                  if (img.hasAttribute('srcset')) img.removeAttribute('srcset');
-                  var s = img.getAttribute('src');
-                  if (s && s.indexOf('data:') !== 0) {
-                    img.setAttribute('data-auok-noimg-src', s);
-                    img.removeAttribute('src');
-                  }
-                };
-                var observer = new MutationObserver(function(mutations) {
-                  for (var i = 0; i < mutations.length; i++) {
-                    var m = mutations[i];
-                    if (m.type === 'attributes' && m.target) {
-                      stripImg(m.target);
-                    } else if (m.addedNodes) {
-                      for (var j = 0; j < m.addedNodes.length; j++) {
-                        var node = m.addedNodes[j];
-                        if (node.nodeType === 1) {
-                          if (node.tagName === 'IMG') {
-                            stripImg(node);
-                          } else if (node.querySelectorAll) {
-                            var imgs = node.querySelectorAll('img');
-                            for (var k = 0; k < imgs.length; k++) stripImg(imgs[k]);
-                          }
-                        }
-                      }
-                    }
-                  }
-                });
-                observer.observe(document.documentElement || document, {
-                  childList: true,
-                  subtree: true,
-                  attributes: true,
-                  attributeFilter: ['src', 'srcset']
-                });
-              }
-            } catch(e) {}
-          })();
-        ''',
-        injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
-      ));
+      initialScripts.add(browserProvider.noImageUserScript);
     }
+    // 静音模式：按全局/单标签静音设置屏蔽媒体声音
+    if (browserProvider.isMutedForTab(widget.tab)) {
+      initialScripts.add(browserProvider.muteUserScript);
+    }
+    // 音视频媒体资源实时嗅探脚本
+    initialScripts.add(UserScript(
+      source: MediaSnifferService.mediaSnifferJs,
+      injectionTime: UserScriptInjectionTime.AT_DOCUMENT_END,
+    ));
 
     // 跨平台/Windows 端下载点击主动捕获（解决 WebView2 底层缺失 DownloadStarting 事件的问题）
     initialScripts.add(UserScript(
@@ -675,6 +720,7 @@ class _BrowserViewState extends State<BrowserView> {
 
               // ====== 3. 多窗口与新标签页支持 (保持 false 以免 Android Chromium 在 onCreateWindow 拦截丢失 target_blank 链接并陷入刷新死循环) ======
               supportMultipleWindows: false,
+              useShouldOverrideUrlLoading: true,
               geolocationEnabled: true,
               safeBrowsingEnabled: false,
               userAgent:
@@ -688,7 +734,7 @@ class _BrowserViewState extends State<BrowserView> {
               forceDark: browserProvider.isDarkMode
                   ? ForceDark.ON
                   : ForceDark.OFF,
-              algorithmicDarkeningAllowed: true,
+              algorithmicDarkeningAllowed: browserProvider.isDarkMode,
               blockNetworkImage: isNoImage,
               loadsImagesAutomatically: !isNoImage,
               contentBlockers: !Platform.isWindows
@@ -844,8 +890,66 @@ class _BrowserViewState extends State<BrowserView> {
                 },
               );
 
+              // 注册音视频嗅探回传通道
+              controller.addJavaScriptHandler(
+                handlerName: 'auokMediaDetected',
+                callback: (args) {
+                  if (args.isNotEmpty) {
+                    final mediaUrl = args[0]?.toString() ?? '';
+                    if (MediaSnifferService.isMediaUrl(mediaUrl)) {
+                      final before = widget.tab.detectedMediaUrls.length;
+                      widget.tab.addDetectedMedia(mediaUrl);
+                      if (widget.tab.detectedMediaUrls.length != before && mounted) {
+                        setState(() {});
+                      }
+                    }
+                  }
+                },
+              );
+
+              // 注册网页元素拾取回调通道
+              controller.addJavaScriptHandler(
+                handlerName: 'auokElementPicked',
+                callback: (args) {
+                  if (args.isNotEmpty) {
+                    try {
+                      final info = PickedElementInfo.fromJsonString(
+                          args[0].toString());
+                      ElementPickerService.onPicked?.call(widget.tab, info);
+                    } catch (_) {}
+                  }
+                },
+              );
+
+              // 注册内置资产页跳转通道（教程页 <-> 测试基准页，Windows WebView2 / Android / iOS 通用）
+              controller.addJavaScriptHandler(
+                handlerName: 'auokNavigateAsset',
+                callback: (args) async {
+                  if (args.isNotEmpty) {
+                    final target = args[0]?.toString() ?? '';
+                    await _loadBuiltinAssetByName(controller, target);
+                  }
+                },
+              );
+
               // Recording and Night Mode scripts are now in initialUserScripts
               // This ensures they inject at the earliest possible moment
+            },
+            onConsoleMessage: (controller, consoleMessage) {
+              widget.tab.addConsoleLog(
+                consoleMessage.messageLevel.toString(),
+                consoleMessage.message,
+              );
+            },
+            onLoadResource: (controller, resource) {
+              final resUrl = resource.url?.toString() ?? '';
+              if (MediaSnifferService.isMediaUrl(resUrl)) {
+                final before = widget.tab.detectedMediaUrls.length;
+                widget.tab.addDetectedMedia(resUrl);
+                if (widget.tab.detectedMediaUrls.length != before && mounted) {
+                  setState(() {});
+                }
+              }
             },
             onLongPressHitTestResult: (controller, hitTestResult) async {
               // 检查是否长按了链接
@@ -862,9 +966,20 @@ class _BrowserViewState extends State<BrowserView> {
             },
             onLoadStart: (controller, url) {
               widget.tab.markLoadStarted();
+              widget.tab.clearPageDiagnostics();
+              if (_hideMediaFloatPill && mounted) {
+                setState(() => _hideMediaFloatPill = false);
+              } else {
+                _hideMediaFloatPill = false;
+              }
               if (url != null) {
-                final urlString = url.toString();
-                widget.tab.url = urlString;
+                final rawUrlStr = url.toString();
+                final effectiveUrl =
+                    BrowserView.shouldPreserveVirtualAssetUrl(
+                            widget.tab.url, rawUrlStr)
+                        ? widget.tab.url
+                        : rawUrlStr;
+                widget.tab.url = effectiveUrl;
 
                 final index = browserProvider.tabs.indexOf(widget.tab);
                 if (index != -1) {
@@ -872,11 +987,13 @@ class _BrowserViewState extends State<BrowserView> {
                     browserProvider.updateTabProgress(0.0);
                   }
 
-                  if (urlString != 'about:blank' &&
-                      !urlString.endsWith('welcome.html')) {
+                  if (effectiveUrl != 'about:blank' &&
+                      !effectiveUrl.endsWith('welcome.html') &&
+                      BrowserView.resolveBuiltinAssetName(effectiveUrl) ==
+                          null) {
                     try {
                       final historyItem = browserProvider.history.firstWhere(
-                        (item) => item.url == urlString,
+                        (item) => item.url == effectiveUrl,
                       );
                       widget.tab.title = historyItem.title;
                     } catch (_) {}
@@ -940,11 +1057,23 @@ class _BrowserViewState extends State<BrowserView> {
                     } catch (_) {}
                   }
 
-                  // 补强注入无图模式（兼容动态加载与桌面端）
+                  // 补强注入无图模式（兜底处理异步延迟生成的图片元素，不再重复叠加 UserScript）
                   if (browserProvider.isNoImageForTab(widget.tab)) {
                     try {
-                      await browserProvider.applyNoImageModeToController(
-                          controller, true);
+                      await browserProvider.injectNoImageMode(controller);
+                    } catch (_) {}
+                  }
+
+                  // 补强静音与媒体扫描
+                  if (browserProvider.isMutedForTab(widget.tab)) {
+                    try {
+                      await browserProvider.injectMuteMode(controller);
+                    } catch (_) {}
+                  }
+                  if (!isScriptExecuting) {
+                    try {
+                      await controller.evaluateJavascript(
+                          source: MediaSnifferService.mediaSnifferJs);
                     } catch (_) {}
                   }
 
@@ -1022,12 +1151,21 @@ class _BrowserViewState extends State<BrowserView> {
 
                   if (!mounted) return;
 
+                  final rawUrlStr = url.toString();
+                  final effectiveUrl =
+                      BrowserView.shouldPreserveVirtualAssetUrl(
+                              widget.tab.url, rawUrlStr)
+                          ? widget.tab.url
+                          : rawUrlStr;
+
                   // Handle default page title
-                  if (WelcomeManager.isWelcomeUrl(url.toString())) {
+                  if (BrowserView.resolveBuiltinAssetName(effectiveUrl) ==
+                          null &&
+                      WelcomeManager.isWelcomeUrl(effectiveUrl)) {
                     title = '欢迎使用';
                   } else if ((title == null || title.isEmpty) &&
-                      url.toString().startsWith('http')) {
-                    title = url.toString();
+                      effectiveUrl.startsWith('http')) {
+                    title = effectiveUrl;
                   }
 
                   if (title != null && mounted) {
@@ -1035,12 +1173,12 @@ class _BrowserViewState extends State<BrowserView> {
                         browserProvider.tabs.indexOf(widget.tab);
                     if (currentIndex != -1) {
                       browserProvider.updateTabInfo(
-                          currentIndex, url.toString(), title);
+                          currentIndex, effectiveUrl, title);
                       // Allow http/https and welcome.html to be added to history
                       // The provider's addToHistory method has further filtering for other file:// URLs
-                      if (url.toString().startsWith('http') ||
-                          url.toString().endsWith('welcome.html')) {
-                        browserProvider.addToHistory(url.toString(), title);
+                      if (effectiveUrl.startsWith('http') ||
+                          effectiveUrl.endsWith('welcome.html')) {
+                        browserProvider.addToHistory(effectiveUrl, title);
                       }
                     }
                   }
@@ -1101,11 +1239,20 @@ class _BrowserViewState extends State<BrowserView> {
                 } catch (_) {}
 
                 if (url != null) {
-                  final urlStr = url.toString();
-                  widget.tab.url = urlStr;
+                  final rawUrlStr = url.toString();
+                  final isTransientBlank = rawUrlStr.trim().isEmpty ||
+                      rawUrlStr == 'about:blank' ||
+                      rawUrlStr.startsWith('data:text/html');
+                  final effectiveUrl =
+                      BrowserView.shouldPreserveVirtualAssetUrl(
+                              widget.tab.url, rawUrlStr)
+                          ? widget.tab.url
+                          : rawUrlStr;
+                  widget.tab.url = effectiveUrl;
 
-                  if (WelcomeManager.isWelcomeUrl(urlStr) &&
-                      urlStr != 'about:blank') {
+                  // 仅当真正历史导航到明确的 welcome 地址时才重载起始页，禁止对空字符串 "" 或 loadData 过渡的 about:blank 误触发
+                  if (!isTransientBlank &&
+                      WelcomeManager.isWelcomeUrl(rawUrlStr)) {
                     // 仅当距离上次加载起始页超过 800ms（例如从普通网页后退回起始页）时重载，避免初始 loadData 触发二次重载
                     final shouldReloadWelcome = _lastWelcomeLoadAt == null ||
                         DateTime.now().difference(_lastWelcomeLoadAt!) >
@@ -1113,11 +1260,22 @@ class _BrowserViewState extends State<BrowserView> {
                     if (shouldReloadWelcome) {
                       _loadWelcomePage(controller);
                     }
-                    browserProvider.updateTabInfo(index, urlStr, '欢迎使用');
+                    browserProvider.updateTabInfo(index, rawUrlStr, '欢迎使用');
+                  } else if (!isTransientBlank &&
+                      BrowserView.resolveBuiltinAssetName(rawUrlStr) != null) {
+                    final assetName =
+                        BrowserView.resolveBuiltinAssetName(rawUrlStr)!;
+                    final recentlyLoadedSame = _lastLoadedAssetName == assetName &&
+                        _lastAssetLoadAt != null &&
+                        DateTime.now().difference(_lastAssetLoadAt!) <=
+                            const Duration(milliseconds: 900);
+                    if (!recentlyLoadedSame) {
+                      _loadBuiltinAssetByName(controller, assetName);
+                    }
                   } else if (widget.tab.isExecutingScript) {
                     // 自动化执行期间直接沿用当前标题，避免额外 evaluateJavascript('document.title') 争抢 IPC
                     browserProvider.updateTabInfo(
-                        index, urlStr, widget.tab.title);
+                        index, effectiveUrl, widget.tab.title);
                   } else {
                     String? title;
                     try {
@@ -1130,10 +1288,10 @@ class _BrowserViewState extends State<BrowserView> {
                       }
                     } catch (_) {}
                     if (title != null && title.isNotEmpty) {
-                      browserProvider.updateTabInfo(index, urlStr, title);
+                      browserProvider.updateTabInfo(index, effectiveUrl, title);
                     } else {
                       browserProvider.updateTabInfo(
-                          index, urlStr, widget.tab.title);
+                          index, effectiveUrl, widget.tab.title);
                     }
                   }
                 }
@@ -1184,6 +1342,13 @@ class _BrowserViewState extends State<BrowserView> {
                 }
 
                 final urlStr = uri.toString();
+                // 1.5 内置指南页 / 测试基准页内部互跳拦截（避免系统加载不存在的磁盘 file:///test_page.html 导致白屏）
+                final builtinAsset = BrowserView.resolveBuiltinAssetName(urlStr);
+                if (builtinAsset != null) {
+                  _loadBuiltinAssetByName(controller, builtinAsset);
+                  return NavigationActionPolicy.CANCEL;
+                }
+
                 // 2. 拦截并触发文件下载
                 if (_isDownloadableUrl(urlStr)) {
                   _triggerDownload(controller, urlStr);
@@ -1265,6 +1430,12 @@ class _BrowserViewState extends State<BrowserView> {
             },
             onReceivedError: (controller, request, error) {
               if (request.isForMainFrame ?? false) {
+                final assetName =
+                    BrowserView.resolveBuiltinAssetName(request.url.toString());
+                if (assetName != null) {
+                  _loadBuiltinAssetByName(controller, assetName);
+                  return;
+                }
                 widget.tab.markLoadStopped();
               }
             },
@@ -1334,6 +1505,86 @@ class _BrowserViewState extends State<BrowserView> {
               );
             },
           ),
+          // 网页悬浮视频嗅探提示胶囊（仅非执行期且已嗅探到媒体链接时出现）
+          if (widget.isActive &&
+              !widget.tab.isExecutingScript &&
+              widget.tab.detectedMediaUrls.isNotEmpty &&
+              !_hideMediaFloatPill)
+            Positioned(
+              left: 12,
+              bottom: 14,
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0xE61E2430),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: Colors.lightBlueAccent.withValues(alpha: 0.55),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.35),
+                        blurRadius: 10,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      InkWell(
+                        borderRadius: const BorderRadius.horizontal(
+                            left: Radius.circular(999)),
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => PageInfoDialog(
+                                title: widget.tab.title,
+                                url: widget.tab.url,
+                                controller: widget.tab.controller,
+                                tab: widget.tab,
+                                initialTabIndex: 2,
+                              ),
+                            ),
+                          );
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 7, 8, 7),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.video_library_rounded,
+                                  size: 16, color: Colors.lightBlueAccent),
+                              const SizedBox(width: 6),
+                              Text(
+                                '发现媒体 (${widget.tab.detectedMediaUrls.length})',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      InkWell(
+                        borderRadius: const BorderRadius.horizontal(
+                            right: Radius.circular(999)),
+                        onTap: () => setState(() => _hideMediaFloatPill = true),
+                        child: const Padding(
+                          padding: EdgeInsets.fromLTRB(4, 7, 10, 7),
+                          child: Icon(Icons.close,
+                              size: 14, color: Colors.white60),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
