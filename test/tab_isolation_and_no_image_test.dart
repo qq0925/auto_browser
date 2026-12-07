@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,16 +16,19 @@ import 'package:auto_browser/models/script.dart';
 import 'package:auto_browser/providers/browser_provider.dart';
 import 'package:auto_browser/providers/download_provider.dart';
 import 'package:auto_browser/providers/script_provider.dart';
+import 'package:auto_browser/services/app_update_service.dart';
 import 'package:auto_browser/services/background_keep_alive_service.dart';
 import 'package:auto_browser/services/cookie_service.dart';
 import 'package:auto_browser/services/long_screenshot_service.dart';
 import 'package:auto_browser/services/media_sniffer_service.dart';
 import 'package:auto_browser/services/script_executor.dart';
 import 'package:auto_browser/widgets/add_script_dialog.dart';
+import 'package:auto_browser/widgets/bookmarks_history_dialog.dart';
 import 'package:auto_browser/widgets/browser_settings_dialog.dart';
 import 'package:auto_browser/widgets/browser_view.dart';
 import 'package:auto_browser/widgets/page_info_dialog.dart';
 import 'package:auto_browser/widgets/right_script_panel.dart';
+import 'package:auto_browser/widgets/update_check_dialog.dart';
 import 'package:auto_browser/widgets/url_search_overlay.dart';
 import 'package:auto_browser/widgets/window_settings_dialog.dart';
 
@@ -1158,5 +1162,262 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
+
+    test('AppUpdateService 版本号比较、平台下载解析与忽略版本跳过校验', () async {
+      expect(
+        AppUpdateService.isNewerVersion(
+          currentVersion: '1.2.0',
+          currentBuildNumber: 32,
+          remoteVersion: '1.2.1',
+          remoteBuildNumber: 33,
+        ),
+        isTrue,
+      );
+      expect(
+        AppUpdateService.isNewerVersion(
+          currentVersion: '1.2.0',
+          currentBuildNumber: 32,
+          remoteVersion: '1.2.0',
+          remoteBuildNumber: 33,
+        ),
+        isTrue,
+      );
+      expect(
+        AppUpdateService.isNewerVersion(
+          currentVersion: '1.2.0',
+          currentBuildNumber: 32,
+          remoteVersion: '1.2.0',
+          remoteBuildNumber: 32,
+        ),
+        isFalse,
+      );
+
+      final manifest = jsonEncode({
+        'version': '1.2.1',
+        'buildNumber': 33,
+        'forceUpdate': false,
+        'changelog': '1. 新增启动版本检测\n2. 优化下载体验',
+        'platforms': {
+          'windows': {
+            'downloadUrl': 'https://example.com/auok_1.2.1_x64.msix',
+            'fileName': 'auok_1.2.1_x64.msix',
+          },
+          'android': {
+            'downloadUrl': 'https://example.com/auok_1.2.1.apk',
+          },
+        },
+      });
+
+      final fakeClient = _MockJsonHttpClient(200, manifest);
+      final res = await AppUpdateService.checkForUpdate(
+        client: fakeClient,
+        currentVersionOverride: '1.2.0',
+        currentBuildOverride: 32,
+        platformKey: 'windows',
+      );
+      expect(res, isNotNull);
+      expect(res!.info.downloadUrl, 'https://example.com/auok_1.2.1_x64.msix');
+      expect(res.info.fileName, 'auok_1.2.1_x64.msix');
+
+      // 忽略此版本后自动检测跳过，手动检测仍可获取
+      await AppUpdateService.ignoreVersion(res.info);
+      final skipped = await AppUpdateService.checkForUpdate(
+        client: fakeClient,
+        currentVersionOverride: '1.2.0',
+        currentBuildOverride: 32,
+        platformKey: 'windows',
+      );
+      expect(skipped, isNull);
+
+      final manualRes = await AppUpdateService.checkForUpdate(
+        ignoreSkipped: true,
+        client: fakeClient,
+        currentVersionOverride: '1.2.0',
+        currentBuildOverride: 32,
+        platformKey: 'windows',
+      );
+      expect(manualRes, isNotNull);
+
+      // 支持从 update.html 内嵌清单及按官网 files/ 路径自动补全三端直链
+      final minimalUpdateHtml = '''
+        <html><body>
+          <script id="auok-version-data" type="application/json">
+            {"version":"1.2.2","buildNumber":34,"changelog":"官方直链兜底"}
+          </script>
+        </body></html>
+      ''';
+      final winParsed = AppUpdateService.parseUpdateInfo(
+        minimalUpdateHtml,
+        platformKey: 'windows',
+      );
+      final apkParsed = AppUpdateService.parseUpdateInfo(
+        minimalUpdateHtml,
+        platformKey: 'android',
+      );
+      final ipaParsed = AppUpdateService.parseUpdateInfo(
+        minimalUpdateHtml,
+        platformKey: 'ios',
+      );
+      expect(winParsed?.downloadUrl, 'http://test.txsj.ink/files/auto_browser.exe');
+      expect(apkParsed?.downloadUrl, 'http://test.txsj.ink/files/auto_browser.apk');
+      expect(ipaParsed?.downloadUrl, 'http://test.txsj.ink/files/auto_browser.ipa');
+    });
+
+    testWidgets('UpdateCheckDialog 展示更新日志并在点击立即下载后直接调用内置下载器',
+        (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('ab_upd_');
+      const pathProviderChannel =
+          MethodChannel('plugins.flutter.io/path_provider');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pathProviderChannel, (call) async {
+        return tempDir.path;
+      });
+      addTearDown(() async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathProviderChannel, null);
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final dp = DownloadProvider();
+      await dp.ensureInitialized();
+      addTearDown(dp.dispose);
+
+      const checkResult = AppUpdateCheckResult(
+        currentVersion: '1.2.0',
+        currentBuildNumber: 32,
+        info: AppUpdateInfo(
+          latestVersion: '1.2.1',
+          latestBuildNumber: 33,
+          forceUpdate: false,
+          changelog: '修复若干问题并优化体验',
+          downloadUrl: 'http://127.0.0.1:1/auok_1.2.1_x64.msix',
+          fileName: 'auok_1.2.1_x64.msix',
+        ),
+      );
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<DownloadProvider>.value(
+          value: dp,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: UpdateCheckDialog(checkResult: checkResult),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('发现新版本 v1.2.1'), findsOneWidget);
+      expect(find.text('修复若干问题并优化体验'), findsOneWidget);
+
+      await tester.tap(find.text('立即下载'));
+      await tester.pump();
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+
+      expect(dp.tasks.length, 1);
+      expect(dp.tasks.first.url, 'http://127.0.0.1:1/auok_1.2.1_x64.msix');
+      expect(dp.tasks.first.fileName, 'auok_1.2.1_x64.msix');
+    });
+
+    testWidgets(
+        '欢迎页不写入全局历史与最近10条；BrowserTab 记录屏号；书签与历史支持顶部搜索与右滑删除',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final browser = BrowserProvider();
+      addTearDown(browser.dispose);
+      await tester.runAsync(() => browser.ensureInitialized());
+
+      final tab = BrowserTab(id: 't_welcome');
+      expect(tab.lastWelcomePageIndex, 0);
+      tab.lastWelcomePageIndex = 1;
+      expect(tab.lastWelcomePageIndex, 1);
+
+      // 欢迎页地址不应占用全局历史空间
+      browser.addToHistory('file:///welcome.html', '欢迎使用');
+      browser.addToHistory('http://test.txsj.ink/welcome.html', '欢迎使用');
+      browser.addToHistory('http://test.txsj.ink/welcome_2.html', '欢迎使用');
+      browser.addToHistory('about:blank', '空白页');
+      expect(browser.history, isEmpty);
+
+      // 添加真实书签和真实历史
+      browser.addBookmark('https://flutter.dev', 'Flutter 官网');
+      browser.addBookmark('https://pub.dev', 'Dart Pub 包仓库');
+      browser.addToHistory('https://example.com/a', '示例站点 Alpha');
+      browser.addToHistory('https://example.com/b', '示例站点 Beta');
+      expect(browser.history.length, 2);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<BrowserProvider>.value(
+          value: browser,
+          child: const MaterialApp(
+            home: BookmarksHistoryDialog(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. 书签页顶部搜索过滤
+      expect(find.text('Flutter 官网'), findsOneWidget);
+      expect(find.text('Dart Pub 包仓库'), findsOneWidget);
+      await tester.enterText(
+          find.widgetWithText(TextField, '搜索书签名称或网址...'), 'pub');
+      await tester.pumpAndSettle();
+      expect(find.text('Flutter 官网'), findsNothing);
+      expect(find.text('Dart Pub 包仓库'), findsOneWidget);
+
+      // 清空搜索后恢复全部书签
+      await tester.tap(find.byTooltip('清空搜索'));
+      await tester.pumpAndSettle();
+      expect(find.text('Flutter 官网'), findsOneWidget);
+
+      // 左滑不应删除（仅支持右滑）
+      await tester.drag(find.text('Flutter 官网'), const Offset(-450, 0));
+      await tester.pumpAndSettle();
+      expect(browser.bookmarks.length, 2);
+
+      // 右滑删除单条书签
+      await tester.drag(find.text('Flutter 官网'), const Offset(450, 0));
+      await tester.pumpAndSettle();
+      expect(browser.bookmarks.length, 1);
+      expect(browser.bookmarks.single.title, 'Dart Pub 包仓库');
+
+      // 2. 切换到历史记录标签页测试搜索与右滑删除
+      await tester.tap(find.text('历史'));
+      await tester.pumpAndSettle();
+      expect(find.text('示例站点 Alpha'), findsOneWidget);
+      expect(find.text('示例站点 Beta'), findsOneWidget);
+
+      await tester.enterText(
+          find.widgetWithText(TextField, '搜索历史记录标题或网址...'), 'beta');
+      await tester.pumpAndSettle();
+      expect(find.text('示例站点 Alpha'), findsNothing);
+      expect(find.text('示例站点 Beta'), findsOneWidget);
+
+      // 右滑删除历史记录
+      await tester.drag(find.text('示例站点 Beta'), const Offset(450, 0));
+      await tester.pumpAndSettle();
+      expect(browser.history.length, 1);
+      expect(browser.history.single.title, '示例站点 Alpha');
+
+      // 消耗掉 addToHistory 的防抖持久化定时器
+      await tester.pump(const Duration(seconds: 2));
+    });
   });
+}
+
+class _MockJsonHttpClient extends http.BaseClient {
+  final int statusCode;
+  final String body;
+
+  _MockJsonHttpClient(this.statusCode, this.body);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final bytes = utf8.encode(body);
+    return http.StreamedResponse(Stream<List<int>>.value(bytes), statusCode);
+  }
 }

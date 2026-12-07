@@ -15,6 +15,10 @@ class BookmarksHistoryDialog extends StatefulWidget {
 class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  final TextEditingController _bookmarkSearchController = TextEditingController();
+  final TextEditingController _historySearchController = TextEditingController();
+  String _bookmarkQuery = '';
+  String _historyQuery = '';
 
   @override
   void initState() {
@@ -25,6 +29,8 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
   @override
   void dispose() {
     _tabController.dispose();
+    _bookmarkSearchController.dispose();
+    _historySearchController.dispose();
     super.dispose();
   }
 
@@ -82,23 +88,156 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
     );
   }
 
+  /// 按标题或网址过滤列表（忽略大小写）
+  List<T> _filterByQuery<T>(
+    List<T> items,
+    String query,
+    String Function(T) getTitle,
+    String Function(T) getUrl,
+  ) {
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty) return items;
+    return items
+        .where((item) =>
+            getTitle(item).toLowerCase().contains(trimmed) ||
+            getUrl(item).toLowerCase().contains(trimmed))
+        .toList();
+  }
+
+  /// 构建管理页顶部搜索栏（适配浅色与夜间模式）
+  Widget _buildSearchBar({
+    required TextEditingController controller,
+    required String query,
+    required String hintText,
+    required bool isDarkMode,
+    required ValueChanged<String> onChanged,
+  }) {
+    final fillColor =
+        isDarkMode ? const Color(0xFF2B2B2B) : const Color(0xFFF3F4F6);
+    final textColor = isDarkMode ? Colors.white : Colors.black87;
+    final hintColor = isDarkMode ? Colors.white54 : Colors.black45;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+      child: TextField(
+        controller: controller,
+        onChanged: onChanged,
+        style: TextStyle(color: textColor, fontSize: 14),
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          hintText: hintText,
+          hintStyle: TextStyle(color: hintColor, fontSize: 14),
+          prefixIcon: Icon(Icons.search, color: hintColor, size: 20),
+          suffixIcon: query.isNotEmpty
+              ? IconButton(
+                  icon: Icon(Icons.clear, color: hintColor, size: 18),
+                  tooltip: '清空搜索',
+                  onPressed: () {
+                    controller.clear();
+                    onChanged('');
+                  },
+                )
+              : null,
+          isDense: true,
+          filled: true,
+          fillColor: fillColor,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide.none,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 包装支持右滑删除（从左向右滑动）的列表项
+  Widget _buildSwipeToDeleteItem({
+    required Key itemKey,
+    required VoidCallback onDismissed,
+    required Widget child,
+  }) {
+    return Dismissible(
+      key: itemKey,
+      direction: DismissDirection.startToEnd,
+      background: Container(
+        color: Colors.red.shade600,
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.delete_outline, color: Colors.white),
+            SizedBox(width: 8),
+            Text(
+              '删除',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+      onDismissed: (_) => onDismissed(),
+      child: child,
+    );
+  }
+
   Widget _buildBookmarksList() {
     return Consumer<BrowserProvider>(
       builder: (context, provider, child) {
-        if (provider.bookmarks.isEmpty) {
-          return const Center(child: Text('暂无书签'));
-        }
-        return ListView.separated(
-          itemCount: provider.bookmarks.length,
-          separatorBuilder: (context, index) => const Divider(height: 1),
-          itemBuilder: (context, index) {
-            final bookmark = provider.bookmarks[index];
-            final textColor =
-                provider.isDarkMode ? Colors.white : Colors.black87;
-            final subtitleColor =
-                provider.isDarkMode ? Colors.white70 : Colors.black54;
+        final filteredBookmarks = _filterByQuery<Bookmark>(
+          provider.bookmarks,
+          _bookmarkQuery,
+          (b) => b.title,
+          (b) => b.url,
+        );
+        final textColor =
+            provider.isDarkMode ? Colors.white : Colors.black87;
+        final subtitleColor =
+            provider.isDarkMode ? Colors.white70 : Colors.black54;
 
-            return ListTile(
+        return Column(
+          children: [
+            _buildSearchBar(
+              controller: _bookmarkSearchController,
+              query: _bookmarkQuery,
+              hintText: '搜索书签名称或网址...',
+              isDarkMode: provider.isDarkMode,
+              onChanged: (val) => setState(() => _bookmarkQuery = val),
+            ),
+            Expanded(
+              child: provider.bookmarks.isEmpty
+                  ? Center(
+                      child: Text('暂无书签',
+                          style: TextStyle(color: subtitleColor)),
+                    )
+                  : filteredBookmarks.isEmpty
+                      ? Center(
+                          child: Text('未找到匹配的书签',
+                              style: TextStyle(color: subtitleColor)),
+                        )
+                      : ListView.separated(
+                          itemCount: filteredBookmarks.length,
+                          separatorBuilder: (context, index) =>
+                              const Divider(height: 1),
+                          itemBuilder: (context, index) {
+                            final bookmark = filteredBookmarks[index];
+
+                            return _buildSwipeToDeleteItem(
+                              itemKey: ObjectKey(bookmark),
+                              onDismissed: () {
+                                provider.removeBookmark(bookmark);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('已删除书签'),
+                                    duration: Duration(seconds: 1),
+                                  ),
+                                );
+                              },
+                              child: ListTile(
               title: Text(bookmark.title,
                   style:
                       TextStyle(color: textColor, fontWeight: FontWeight.bold),
@@ -238,8 +377,12 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
                   );
                 },
               ),
-            );
-          },
+            ),
+                            );
+                          },
+                        ),
+            ),
+          ],
         );
       },
     );
@@ -248,20 +391,56 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
   Widget _buildHistoryList() {
     return Consumer<BrowserProvider>(
       builder: (context, provider, child) {
-        if (provider.history.isEmpty) {
-          return const Center(child: Text('暂无历史记录'));
-        }
-        return ListView.separated(
-          itemCount: provider.history.length,
-          separatorBuilder: (context, index) => const Divider(height: 1),
-          itemBuilder: (context, index) {
-            final item = provider.history[index];
-            final textColor =
-                provider.isDarkMode ? Colors.white : Colors.black87;
-            final subtitleColor =
-                provider.isDarkMode ? Colors.white70 : Colors.black54;
+        final filteredHistory = _filterByQuery<HistoryItem>(
+          provider.history,
+          _historyQuery,
+          (h) => h.title,
+          (h) => h.url,
+        );
+        final textColor =
+            provider.isDarkMode ? Colors.white : Colors.black87;
+        final subtitleColor =
+            provider.isDarkMode ? Colors.white70 : Colors.black54;
 
-            return ListTile(
+        return Column(
+          children: [
+            _buildSearchBar(
+              controller: _historySearchController,
+              query: _historyQuery,
+              hintText: '搜索历史记录标题或网址...',
+              isDarkMode: provider.isDarkMode,
+              onChanged: (val) => setState(() => _historyQuery = val),
+            ),
+            Expanded(
+              child: provider.history.isEmpty
+                  ? Center(
+                      child: Text('暂无历史记录',
+                          style: TextStyle(color: subtitleColor)),
+                    )
+                  : filteredHistory.isEmpty
+                      ? Center(
+                          child: Text('未找到匹配的历史记录',
+                              style: TextStyle(color: subtitleColor)),
+                        )
+                      : ListView.separated(
+                          itemCount: filteredHistory.length,
+                          separatorBuilder: (context, index) =>
+                              const Divider(height: 1),
+                          itemBuilder: (context, index) {
+                            final item = filteredHistory[index];
+
+                            return _buildSwipeToDeleteItem(
+                              itemKey: ObjectKey(item),
+                              onDismissed: () {
+                                provider.removeHistory(item);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('已删除历史记录'),
+                                    duration: Duration(seconds: 1),
+                                  ),
+                                );
+                              },
+                              child: ListTile(
               title: Text(item.title,
                   style:
                       TextStyle(color: textColor, fontWeight: FontWeight.bold),
@@ -349,13 +528,26 @@ class _BookmarksHistoryDialogState extends State<BookmarksHistoryDialog>
                             Navigator.of(context).pop();
                           },
                         ),
+                        const Divider(color: Colors.white12, height: 1),
+                        ListTile(
+                          leading: const Icon(Icons.delete, color: Colors.redAccent),
+                          title: const Text('删除此条记录', style: TextStyle(color: Colors.redAccent)),
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            provider.removeHistory(item);
+                          },
+                        ),
                       ],
                     ),
                   ),
                 );
               },
-            );
-          },
+            ),
+                            );
+                          },
+                        ),
+            ),
+          ],
         );
       },
     );

@@ -55,6 +55,12 @@ class BrowserTab {
 
   bool canGoForward = false;
 
+  /// 记录该标签页最后停留的欢迎页屏索引（0: 第一屏首页，1: 第二屏副页）
+  int lastWelcomePageIndex = 0;
+
+  /// 最近一次触发加载双屏欢迎页的时间戳（跨 BrowserView/HomeScreen 共享，避免重入二次重载）
+  DateTime? lastWelcomeLoadAt;
+
   String? customName; // 自定义窗口名称
 
   String? customUserAgent; // 自定义UA（可为预设键名或完整UA字符串，null表示继承全局设置）

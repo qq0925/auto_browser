@@ -1000,8 +1000,9 @@ class BrowserProvider extends ChangeNotifier {
   }
 
   void addToHistory(String url, String title) {
-    if ((url.startsWith('file:///') && !WelcomeManager.isWelcomeUrl(url)) ||
-        url == 'about:blank') {
+    if (url.startsWith('file:///') ||
+        url == 'about:blank' ||
+        WelcomeManager.isWelcomeUrl(url)) {
       return;
     }
 
@@ -1119,6 +1120,12 @@ class BrowserProvider extends ChangeNotifier {
     }
   }
 
+  void removeHistory(HistoryItem item) {
+    _history.remove(item);
+    notifyListeners();
+    _saveBookmarksAndHistory();
+  }
+
   void clearHistory() {
     _history.clear();
     notifyListeners();
@@ -1160,9 +1167,16 @@ class BrowserProvider extends ChangeNotifier {
         try {
           final data = jsonDecode(json);
           if (data is Map) {
+            final itemUrl = data['url']?.toString() ?? '';
+            if (itemUrl.isEmpty ||
+                itemUrl == 'about:blank' ||
+                itemUrl.startsWith('file:///') ||
+                WelcomeManager.isWelcomeUrl(itemUrl)) {
+              continue;
+            }
             _history.add(HistoryItem(
               title: data['title']?.toString() ?? '',
-              url: data['url']?.toString() ?? '',
+              url: itemUrl,
               visitedAt: DateTime.tryParse(data['visitedAt']?.toString() ?? '') ??
                   DateTime.now(),
             ));

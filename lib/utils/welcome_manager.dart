@@ -607,15 +607,31 @@ class WelcomeManager {
       track.style.transform = 'translate3d(' + px + 'px, 0, 0)';
     }
 
+    function notifyFlutterPage(pageIdx) {
+      try {
+        if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
+          window.flutter_inappwebview.callHandler('auokWelcomePageChanged', pageIdx);
+        }
+      } catch (_) {}
+    }
+
     function goToPage(index, animate) {
       currentPage = index === 1 ? 1 : 0;
       var w = getViewportWidth();
       applyOffset(-currentPage * w, animate !== false);
       updateDots();
+      notifyFlutterPage(currentPage);
     }
 
     window.__auokGoToWelcomePage = function(index) {
       goToPage(index, true);
+    };
+
+    // 底部 AU 按钮调用：第一屏平滑向右切到第二屏，第二屏平滑向左切回第一屏
+    window.__auokToggleWelcomePage = function() {
+      var next = currentPage === 1 ? 0 : 1;
+      goToPage(next, true);
+      return next;
     };
 
     window.__auokGetCurrentPage = function() {

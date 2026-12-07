@@ -36,9 +36,11 @@ import '../widgets/cookie_manager_dialog.dart';
 import '../widgets/floating_capsule.dart';
 import '../widgets/splash_screen_view.dart';
 import '../utils/welcome_manager.dart';
+import '../services/app_update_service.dart';
 import '../services/element_picker_service.dart';
 import '../services/media_sniffer_service.dart';
 import '../theme/app_dialog_theme.dart';
+import '../widgets/update_check_dialog.dart';
 
 class BrowserHomePage extends StatefulWidget {
   const BrowserHomePage({super.key});
@@ -52,6 +54,7 @@ class _BrowserHomePageState extends State<BrowserHomePage>
   bool _isAppStarting = true;
   bool _showSplashOverlay = true;
   BrowserProvider? _observedBrowserProvider;
+  Timer? _startupUpdateTimer;
 
   // 页内查找与网页元素拾取状态
   bool _isFindBarVisible = false;
@@ -72,6 +75,8 @@ class _BrowserHomePageState extends State<BrowserHomePage>
   void dispose() {
     _observedBrowserProvider?.removeListener(_onProviderInitialized);
     _observedBrowserProvider = null;
+    _startupUpdateTimer?.cancel();
+    _startupUpdateTimer = null;
     ElementPickerService.onPicked = null;
     _findController.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -101,6 +106,50 @@ class _BrowserHomePageState extends State<BrowserHomePage>
     return 0;
   }
 
+  /// 底部 AU 按钮统一响应：
+  /// 1. 在欢迎页内：第一屏向右平滑切到第二屏，第二屏向左平滑切回第一屏；
+  /// 2. 在外部网页/其他页面：直接回到离开欢迎页前停留的那一屏（首页或副页）。
+  Future<void> _handleAuButtonPressed(BuildContext context) async {
+    final browser = context.read<BrowserProvider>();
+    final tab = browser.currentTab;
+    final controller = tab?.controller;
+    if (tab == null || controller == null) return;
+
+    try {
+      final toggled = await controller.evaluateJavascript(
+        source:
+            "(function(){ if (typeof window.__auokToggleWelcomePage === 'function') { return window.__auokToggleWelcomePage(); } return -1; })()",
+      );
+      if (toggled == 0 ||
+          toggled == '0' ||
+          (toggled is num && toggled.toInt() == 0)) {
+        tab.lastWelcomePageIndex = 0;
+        return;
+      }
+      if (toggled == 1 ||
+          toggled == '1' ||
+          (toggled is num && toggled.toInt() == 1)) {
+        tab.lastWelcomePageIndex = 1;
+        return;
+      }
+    } catch (_) {}
+
+    final targetPage = tab.lastWelcomePageIndex == 1 ? 1 : 0;
+    final content = await WelcomeManager.getWelcomeContent(
+      initialPage: targetPage,
+    );
+    if (!mounted) return;
+    tab.url = 'file:///welcome.html';
+    tab.lastWelcomeLoadAt = DateTime.now();
+    await controller.loadData(
+      data: content,
+      mimeType: 'text/html',
+      encoding: 'utf-8',
+      baseUrl: WebUri('file:///welcome.html'),
+      historyUrl: WebUri('file:///welcome.html'),
+    );
+  }
+
   Future<void> _silentlyRefreshWelcomeIfAvailable() async {
     final browserProvider = context.read<BrowserProvider>();
     final fetched = await WelcomeManager.fetchLatestRemotePages(
@@ -121,11 +170,13 @@ class _BrowserHomePageState extends State<BrowserHomePage>
             fetched.page2,
             initialPage: pageIdx,
           );
+          tab.lastWelcomeLoadAt = DateTime.now();
           tab.controller?.loadData(
             data: content,
             mimeType: 'text/html',
             encoding: 'utf-8',
             baseUrl: WebUri('file:///welcome.html'),
+            historyUrl: WebUri('file:///welcome.html'),
           );
         }
       }
@@ -159,6 +210,29 @@ class _BrowserHomePageState extends State<BrowserHomePage>
       setState(() {
         _isAppStarting = false;
       });
+      _startupUpdateTimer?.cancel();
+      _startupUpdateTimer = Timer(const Duration(milliseconds: 500), () {
+        if (mounted) {
+          _checkAppUpdateOnStartup();
+        }
+      });
+    }
+  }
+
+  Future<void> _checkAppUpdateOnStartup({bool manual = false}) async {
+    final result = await AppUpdateService.checkForUpdate(
+      ignoreSkipped: manual,
+    );
+    if (!mounted) return;
+    if (result != null) {
+      await UpdateCheckDialog.show(context, result);
+    } else if (manual) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('当前已是最新版本'),
+          duration: Duration(seconds: 2),
+        ),
+      );
     }
   }
 
@@ -1553,11 +1627,15 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                 forceRefresh: true,
                                                 initialPage: pageIdx)
                                             .then((content) {
+                                          currentTab.lastWelcomeLoadAt =
+                                              DateTime.now();
                                           currentTab.controller?.loadData(
                                             data: content,
                                             mimeType: 'text/html',
                                             encoding: 'utf-8',
                                             baseUrl:
+                                                WebUri('file:///welcome.html'),
+                                            historyUrl:
                                                 WebUri('file:///welcome.html'),
                                           );
                                         });
@@ -1749,6 +1827,19 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                                     fontSize: 16,
                                                     height: 1.5,
                                                   ),
+                                                ),
+                                                const SizedBox(height: 18),
+                                                OutlinedButton.icon(
+                                                  onPressed: () {
+                                                    Navigator.pop(dialogCtx);
+                                                    _checkAppUpdateOnStartup(
+                                                        manual: true);
+                                                  },
+                                                  icon: const Icon(
+                                                    Icons.system_update_alt_rounded,
+                                                    size: 16,
+                                                  ),
+                                                  label: const Text('检查更新'),
                                                 ),
                                               ],
                                             ),
@@ -2118,19 +2209,13 @@ class _BrowserHomePageState extends State<BrowserHomePage>
           bool canGoBack,
           bool canGoForward,
           int tabCount,
-          bool isWelcome,
         })>(
       selector: (_, bp) {
         final tab = bp.currentTab;
-        final isWelcome = tab == null ||
-            tab.url.endsWith('welcome.html') ||
-            tab.url == 'file:///welcome.html' ||
-            tab.title == '欢迎使用';
         return (
           canGoBack: tab?.canGoBack ?? false,
           canGoForward: tab?.canGoForward ?? false,
           tabCount: bp.tabs.length,
-          isWelcome: isWelcome,
         );
       },
       builder: (context, bottomState, _) {
@@ -2311,25 +2396,13 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                     },
                   ),
                   TextButton(
-                    onPressed: !bottomState.isWelcome
-                        ? () {
-                            final browser = context.read<BrowserProvider>();
-                            WelcomeManager.getWelcomeContent().then((content) {
-                              browser.currentTab?.controller?.loadData(
-                                  data: content,
-                                  mimeType: 'text/html',
-                                  encoding: 'utf-8',
-                                  baseUrl: WebUri('file:///welcome.html'));
-                            });
-                          }
-                        : null,
-                    child: Text(
+                    onPressed: () => _handleAuButtonPressed(context),
+                    child: const Text(
                       'AU',
                       style: TextStyle(
-                          color: !bottomState.isWelcome
-                              ? Colors.white
-                              : Colors.white38,
-                          fontWeight: FontWeight.bold),
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ],

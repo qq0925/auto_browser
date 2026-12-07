@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Auok · 版本发布与安装包上传后台</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: #f4f6f8;
+      color: #1e2a3e;
+      min-height: 100vh;
+      padding: 28px 16px;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+    .container {
+      width: 100%;
+      max-width: 680px;
+      background: #ffffff;
+      border-radius: 24px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06);
+      padding: 28px 24px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid #eef2f6;
+    }
+    .header h1 { font-size: 22px; color: #0f2b3d; }
+    .badge {
+      background: #eef2ff;
+      color: #1e4b8f;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    @media (max-width: 560px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .field { margin-bottom: 14px; }
+    label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      color: #334155;
+      margin-bottom: 6px;
+    }
+    input[type="text"],
+    input[type="number"],
+    input[type="password"],
+    textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #dbe2ea;
+      border-radius: 10px;
+      font-size: 14px;
+      background: #f8fafc;
+      color: #0f172a;
+      outline: none;
+    }
+    input:focus, textarea:focus {
+      border-color: #2c7be5;
+      background: #ffffff;
+    }
+    textarea { min-height: 92px; resize: vertical; line-height: 1.5; }
+    .file-box {
+      border: 1.5px dashed #cbd5e1;
+      border-radius: 14px;
+      padding: 14px;
+      background: #f8fafc;
+      margin-bottom: 12px;
+    }
+    .file-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+    .file-meta {
+      color: #64748b;
+      font-size: 12px;
+      margin-top: 4px;
+      font-family: ui-monospace, monospace;
+    }
+    .switch-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 6px 0 16px;
+      font-size: 13.5px;
+      color: #334155;
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    button {
+      border: none;
+      border-radius: 12px;
+      padding: 11px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary {
+      background: #1677ff;
+      color: #ffffff;
+      flex: 1;
+      min-width: 180px;
+    }
+    .btn-secondary {
+      background: #eef2f6;
+      color: #1e293b;
+    }
+    .progress-wrap {
+      display: none;
+      margin-top: 14px;
+      background: #eef2f6;
+      border-radius: 999px;
+      height: 10px;
+      overflow: hidden;
+    }
+    .progress-bar {
+      width: 0%;
+      height: 100%;
+      background: linear-gradient(90deg, #1677ff, #38bdf8);
+      transition: width 0.2s;
+    }
+    .status {
+      margin-top: 12px;
+      font-size: 13px;
+      line-height: 1.5;
+      padding: 10px 12px;
+      border-radius: 10px;
+      display: none;
+    }
+    .status.ok { display: block; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+    .status.err { display: block; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+    .status.info { display: block; background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1>Auok 版本发布管理后台</h1>
+        <p style="font-size:12.5px;color:#64748b;margin-top:4px;">选择带版本号安装包后自动提取版本号、删除旧包并同步更新 version.json 与官网下载页</p>
+      </div>
+      <span class="badge" id="liveBadge">读取线上版本中...</span>
+    </div>
+
+    <form id="publishForm">
+      <div class="grid">
+        <div class="field">
+          <label for="version">版本号（选择带版本号文件将自动识别填充）</label>
+          <input id="version" name="version" type="text" placeholder="1.2.1" required>
+        </div>
+        <div class="field">
+          <label for="buildNumber">构建号 buildNumber (自增整数)</label>
+          <input id="buildNumber" name="buildNumber" type="number" min="1" placeholder="33" required>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="changelog">更新日志（App 升级弹窗直接展示给用户）</label>
+        <textarea id="changelog" name="changelog" placeholder="1. 新增xxx功能&#10;2. 修复xxx问题"></textarea>
+      </div>
+
+      <div class="switch-row">
+        <input id="forceUpdate" name="forceUpdate" type="checkbox">
+        <label for="forceUpdate" style="margin:0;cursor:pointer;">设为强制更新（用户不可点击忽略）</label>
+      </div>
+
+      <div class="file-box">
+        <div class="file-row">
+          <strong>Windows 安装包 (.exe / .msix)</strong>
+          <input id="winFile" name="windows" type="file" accept=".exe,.msix">
+        </div>
+        <div class="file-meta" id="winMeta">未选择文件（保留当前线上文件）</div>
+      </div>
+
+      <div class="file-box">
+        <div class="file-row">
+          <strong>Android 安装包 (.apk)</strong>
+          <input id="androidFile" name="android" type="file" accept=".apk">
+        </div>
+        <div class="file-meta" id="androidMeta">未选择文件（保留当前线上文件）</div>
+      </div>
+
+      <div class="file-box">
+        <div class="file-row">
+          <strong>iOS 安装包 (.ipa)</strong>
+          <input id="iosFile" name="ios" type="file" accept=".ipa">
+        </div>
+        <div class="file-meta" id="iosMeta">未选择文件（保留当前线上文件）</div>
+      </div>
+
+      <div class="field">
+        <label for="secret">发布口令（与 upload_update.php 一致）</label>
+        <input id="secret" name="secret" type="password" placeholder="输入服务端发布的管理口令">
+      </div>
+
+      <div class="actions">
+        <button type="submit" class="btn-primary" id="uploadBtn">删除旧包并上传发布新版本</button>
+        <button type="button" class="btn-secondary" id="exportJsonBtn">仅导出 version.json</button>
+      </div>
+
+      <div class="progress-wrap" id="progressWrap">
+        <div class="progress-bar" id="progressBar"></div>
+      </div>
+      <div class="status" id="statusBox"></div>
+    </form>
+  </div>
+
+  <script>
+    var currentOnlineManifest = null;
+
+    function showStatus(type, msg) {
+      var box = document.getElementById('statusBox');
+      box.className = 'status ' + type;
+      box.textContent = msg;
+    }
+
+    function extractVersionFromName(name) {
+      var m = String(name || '').match(/v?(\d+\.\d+\.\d+)/i);
+      return m ? m[1] : '';
+    }
+
+    function refreshAllFileMetas() {
+      var ver = document.getElementById('version').value.trim() || '1.0.0';
+      var map = [
+        { inputId: 'winFile', metaId: 'winMeta', fallbackExt: 'exe' },
+        { inputId: 'androidFile', metaId: 'androidMeta', fallbackExt: 'apk' },
+        { inputId: 'iosFile', metaId: 'iosMeta', fallbackExt: 'ipa' }
+      ];
+      map.forEach(function(item) {
+        var f = document.getElementById(item.inputId).files[0];
+        var meta = document.getElementById(item.metaId);
+        if (!f) {
+          meta.textContent = '未选择文件（保留当前线上文件）';
+          return;
+        }
+        var ext = (f.name.split('.').pop() || item.fallbackExt).toLowerCase();
+        var fileVer = extractVersionFromName(f.name) || ver;
+        var targetName = 'auto_browser_v' + fileVer + '.' + ext;
+        var mb = (f.size / (1024 * 1024)).toFixed(2);
+        meta.textContent = '已选: ' + f.name + ' (' + mb + ' MB) -> 将清理旧 .' + ext + ' 后保存为 files/' + targetName;
+      });
+    }
+
+    function bindFilePicker(inputId) {
+      document.getElementById(inputId).addEventListener('change', function(e) {
+        var f = e.target.files[0];
+        if (f) {
+          var detectedVer = extractVersionFromName(f.name);
+          if (detectedVer) {
+            document.getElementById('version').value = detectedVer;
+          }
+        }
+        refreshAllFileMetas();
+      });
+    }
+    bindFilePicker('winFile');
+    bindFilePicker('androidFile');
+    bindFilePicker('iosFile');
+    document.getElementById('version').addEventListener('input', refreshAllFileMetas);
+
+    // 页面打开时自动读取当前线上 version.json
+    fetch('version.json?t=' + Date.now())
+      .then(function(r) { return r.ok ? r.json() : null; })
+      .then(function(data) {
+        var badge = document.getElementById('liveBadge');
+        if (!data || !data.version) {
+          badge.textContent = '线上暂无 version.json';
+          return;
+        }
+        currentOnlineManifest = data;
+        badge.textContent = '当前线上: v' + data.version + '+' + (data.buildNumber || 0);
+        document.getElementById('version').value = data.version;
+        document.getElementById('buildNumber').value = Number(data.buildNumber || 0) + 1;
+        document.getElementById('changelog').value = data.changelog || '';
+        document.getElementById('forceUpdate').checked = !!data.forceUpdate;
+      })
+      .catch(function() {
+        document.getElementById('liveBadge').textContent = '待配置 version.json';
+      });
+
+    function buildVersionPayload() {
+      var ver = document.getElementById('version').value.trim();
+      var build = parseInt(document.getElementById('buildNumber').value, 10) || 1;
+      var changelog = document.getElementById('changelog').value.trim();
+      var forceUpdate = document.getElementById('forceUpdate').checked;
+      var origin = window.location.origin;
+
+      function resolvePlatform(inputId, platKey, defaultExt) {
+        var f = document.getElementById(inputId).files[0];
+        if (f) {
+          var ext = (f.name.split('.').pop() || defaultExt).toLowerCase();
+          var fileVer = extractVersionFromName(f.name) || ver;
+          var name = 'auto_browser_v' + fileVer + '.' + ext;
+          return { downloadUrl: origin + '/files/' + name, fileName: name };
+        }
+        if (currentOnlineManifest && currentOnlineManifest.platforms && currentOnlineManifest.platforms[platKey]) {
+          return currentOnlineManifest.platforms[platKey];
+        }
+        var fallbackName = 'auto_browser_v' + ver + '.' + defaultExt;
+        return { downloadUrl: origin + '/files/' + fallbackName, fileName: fallbackName };
+      }
+
+      return {
+        version: ver,
+        buildNumber: build,
+        forceUpdate: forceUpdate,
+        changelog: changelog || '性能优化与体验升级',
+        updatedAt: new Date().toISOString(),
+        platforms: {
+          windows: resolvePlatform('winFile', 'windows', 'exe'),
+          android: resolvePlatform('androidFile', 'android', 'apk'),
+          ios: resolvePlatform('iosFile', 'ios', 'ipa')
+        }
+      };
+    }
+
+    document.getElementById('exportJsonBtn').addEventListener('click', function() {
+      var payload = buildVersionPayload();
+      if (!payload.version || !payload.buildNumber) {
+        showStatus('err', '请先填写版本号和构建号');
+        return;
+      }
+      var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'version.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      showStatus('info', '已导出最新 version.json！与带版本号的新安装包一起放入对应目录即可。');
+    });
+
+    document.getElementById('publishForm').addEventListener('submit', function(e) {
+      e.preventDefault();
+      var secret = document.getElementById('secret').value.trim();
+      if (!secret) {
+        showStatus('err', '一键上传需要填写服务端发布口令');
+        return;
+      }
+
+      var formData = new FormData();
+      formData.append('secret', secret);
+      formData.append('version', document.getElementById('version').value.trim());
+      formData.append('buildNumber', document.getElementById('buildNumber').value.trim());
+      formData.append('changelog', document.getElementById('changelog').value.trim());
+      formData.append('forceUpdate', document.getElementById('forceUpdate').checked ? '1' : '0');
+
+      var winF = document.getElementById('winFile').files[0];
+      var andF = document.getElementById('androidFile').files[0];
+      var iosF = document.getElementById('iosFile').files[0];
+      if (winF) formData.append('windows', winF);
+      if (andF) formData.append('android', andF);
+      if (iosF) formData.append('ios', iosF);
+
+      var btn = document.getElementById('uploadBtn');
+      var wrap = document.getElementById('progressWrap');
+      var bar = document.getElementById('progressBar');
+      btn.disabled = true;
+      wrap.style.display = 'block';
+      bar.style.width = '0%';
+      showStatus('info', '正在清理旧包并上传发布新版本，请勿关闭页面...');
+
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', 'upload_update.php', true);
+      xhr.upload.onprogress = function(ev) {
+        if (ev.lengthComputable) {
+          bar.style.width = Math.round((ev.loaded / ev.total) * 100) + '%';
+        }
+      };
+      xhr.onload = function() {
+        btn.disabled = false;
+        try {
+          var res = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status === 200 && res.ok) {
+            var removedText = (res.removed && res.removed.length)
+              ? ' | 已删除旧包: ' + res.removed.join(', ')
+              : '';
+            showStatus('ok', '发布成功！线上已更新至 v' + res.version + '+' + res.buildNumber + ' | 新包: ' + (res.uploaded || []).join(', ') + removedText);
+            document.getElementById('liveBadge').textContent = '当前线上: v' + res.version + '+' + res.buildNumber;
+          } else {
+            showStatus('err', '发布失败: ' + (res.error || ('HTTP ' + xhr.status)));
+          }
+        } catch (_) {
+          showStatus('err', '服务端响应异常 (HTTP ' + xhr.status + ')。请检查 upload_update.php 及 Nginx 上传大小限制。');
+        }
+      };
+      xhr.onerror = function() {
+        btn.disabled = false;
+        showStatus('err', '网络请求失败，请检查是否可访问 upload_update.php');
+      };
+      xhr.send(formData);
+    });
+  </script>
+</body>
+</html>

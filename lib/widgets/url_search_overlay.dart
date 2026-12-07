@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/browser_data.dart';
 import '../providers/browser_provider.dart';
+import '../utils/welcome_manager.dart';
 
 /// 网址输入与搜索全屏浮层（含最近 10 条历史记录快捷访问）
 class UrlSearchOverlay extends StatefulWidget {
@@ -67,7 +68,12 @@ class _UrlSearchOverlayState extends State<UrlSearchOverlay> {
     final seenUrls = <String>{};
     final uniqueItems = <HistoryItem>[];
     for (final item in allHistory) {
-      if (item.url.trim().isEmpty) continue;
+      final rawUrl = item.url.trim();
+      if (rawUrl.isEmpty ||
+          rawUrl.startsWith('file:///') ||
+          WelcomeManager.isWelcomeUrl(rawUrl)) {
+        continue;
+      }
       if (seenUrls.add(item.url)) {
         uniqueItems.add(item);
       }

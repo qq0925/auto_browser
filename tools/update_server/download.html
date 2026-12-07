@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Auok · 官方下载</title>
+    <style>
+        /* ----- 基础重置 & 全局样式 ----- */
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background: #f4f6f8;
+            color: #1e2a3e;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 24px 20px;
+        }
+
+        .container {
+            max-width: 540px;
+            width: 100%;
+            background: #ffffff;
+            border-radius: 32px;
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.05), 0 4px 8px rgba(0, 0, 0, 0.02);
+            padding: 28px 24px 36px;
+            transition: all 0.2s ease;
+        }
+
+        .header {
+            text-align: center;
+            margin-bottom: 28px;
+        }
+
+        .header h1 {
+            font-size: 28px;
+            font-weight: 700;
+            background: linear-gradient(135deg, #1e3c72, #2b4c7c);
+            background-clip: text;
+            -webkit-background-clip: text;
+            color: transparent;
+            letter-spacing: -0.3px;
+            margin-bottom: 8px;
+        }
+
+        .header p {
+            font-size: 14px;
+            color: #5b6e8c;
+            margin-top: 6px;
+            line-height: 1.4;
+        }
+
+        .badge-note {
+            display: inline-block;
+            background: #eef2ff;
+            padding: 4px 12px;
+            border-radius: 40px;
+            font-size: 12px;
+            color: #1e4b8f;
+            margin-top: 8px;
+            font-weight: 500;
+        }
+
+        .download-list {
+            display: flex;
+            flex-direction: column;
+            gap: 18px;
+            margin: 28px 0 20px;
+        }
+
+        /* 下载卡片 */
+        .download-card {
+            position: relative;
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            background: #ffffff;
+            border: 1px solid #eef2f6;
+            border-radius: 24px;
+            padding: 16px 18px;
+            color: inherit;
+            transition: all 0.25s cubic-bezier(0.2, 0, 0, 1);
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
+            cursor: pointer;
+        }
+
+        .download-card:hover {
+            border-color: #2c7be5;
+            transform: translateY(-2px);
+            box-shadow: 0 12px 20px -10px rgba(44, 123, 229, 0.2);
+            background-color: #fefefe;
+        }
+
+        .download-card:active {
+            transform: translateY(1px);
+        }
+
+        /* 覆盖层：让整张卡片可点击下载，同时不影响内部链接 */
+        .card-overlay {
+            position: absolute;
+            inset: 0;
+            z-index: 1;
+            border-radius: 24px;
+            background: transparent;
+        }
+
+        /* 平台图标容器 */
+        .icon-box {
+            width: 56px;
+            height: 56px;
+            border-radius: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            transition: transform 0.1s ease;
+        }
+
+        .windows .icon-box {
+            background: #e8f0fe;
+            color: #1a73e8;
+        }
+
+        .android .icon-box {
+            background: #eaf9e6;
+            color: #2b6e2f;
+        }
+
+        .ios .icon-box {
+            background: #e9f0ff;
+            color: #1264e0;
+        }
+
+        svg {
+            width: 28px;
+            height: 28px;
+            fill: currentColor;
+        }
+
+        .content {
+            flex: 1;
+        }
+
+        .platform-name {
+            font-weight: 650;
+            font-size: 17px;
+            display: block;
+            margin-bottom: 6px;
+            color: #0f2b3d;
+            letter-spacing: -0.2px;
+        }
+
+        .file-info {
+            font-size: 12px;
+            color: #6c7e97;
+            background: #f8fafc;
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 20px;
+            font-family: ui-monospace, 'SF Mono', monospace;
+            margin-bottom: 6px;
+        }
+
+        .tutorial-link {
+            position: relative;
+            z-index: 2;
+            color: #2c7be5;
+            text-decoration: underline;
+            font-weight: 500;
+            margin-left: 6px;
+            font-size: 12px;
+        }
+
+        .tutorial-link:hover {
+            color: #1a5bbf;
+        }
+
+        .modify-time {
+            font-size: 11.5px;
+            color: #5a6e8a;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-top: 6px;
+            background: #fafbfd;
+            padding: 4px 10px;
+            border-radius: 20px;
+            width: fit-content;
+            backdrop-filter: blur(2px);
+        }
+
+        .modify-time::before {
+            content: "🕒";
+            font-size: 11px;
+            opacity: 0.8;
+        }
+
+        .modify-time.loading {
+            color: #8f9bb3;
+            font-style: italic;
+        }
+
+        .modify-time.error {
+            color: #c25a5a;
+            background: #fff5f5;
+        }
+
+        .action-icon {
+            font-size: 20px;
+            color: #b9c4d1;
+            transition: transform 0.2s, color 0.2s;
+            background: #f1f4f9;
+            width: 34px;
+            height: 34px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 40px;
+            z-index: 2;
+            pointer-events: none;
+        }
+
+        .download-card:hover .action-icon {
+            color: #2c7be5;
+            transform: translateX(3px);
+            background: #e9f0fe;
+        }
+
+        .footer {
+            margin-top: 30px;
+            text-align: center;
+            font-size: 12px;
+            color: #8e9eae;
+            border-top: 1px solid #ecf3f9;
+            padding-top: 20px;
+        }
+
+        .store-hint {
+            background: #f6f9fe;
+            border-radius: 40px;
+            padding: 6px 14px;
+            font-size: 12px;
+            text-align: center;
+            width: fit-content;
+            margin: 16px auto 0;
+            color: #2c6b9e;
+        }
+
+        @media (max-width: 480px) {
+            .container {
+                padding: 20px 16px 28px;
+            }
+            .icon-box {
+                width: 48px;
+                height: 48px;
+            }
+            svg {
+                width: 24px;
+                height: 24px;
+            }
+            .platform-name {
+                font-size: 15px;
+            }
+            .modify-time {
+                font-size: 10.5px;
+                padding: 3px 8px;
+            }
+            .action-icon {
+                width: 30px;
+                height: 30px;
+                font-size: 18px;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <h1>Auok</h1>
+        <p>极速 · 智能 · 安全跨平台体验</p>
+        <p>请根据设备选择对应版本</p>
+        <div class="badge-note" id="storeBadge">✅ PC端已上架微软商店</div>
+    </div>
+
+    <div class="download-list">
+        <!-- Windows 卡片 -->
+        <div class="download-card windows" data-platform="windows" data-filename="auto_browser.exe">
+            <a href="files/auto_browser.exe" class="card-overlay" download aria-label="下载 Windows 客户端"></a>
+            <div class="icon-box">
+                <svg viewBox="0 0 24 24" width="28" height="28">
+                    <path d="M3 5.5L10.5 4.5V11.5H3V5.5ZM11.5 4.3L21 3V11.5H11.5V4.3ZM3 12.5H10.5V19.5L3 18.5V12.5ZM11.5 12.5H21V21L11.5 19.7V12.5Z"/>
+                </svg>
+            </div>
+            <div class="content">
+                <span class="platform-name">Windows 客户端</span>
+                <div class="file-info">📦 <span class="file-name-text">auto_browser.exe</span></div>
+                <div class="modify-time" data-status="loading">⏳ 获取修改时间中...</div>
+            </div>
+            <div class="action-icon">⬇</div>
+        </div>
+
+        <!-- Android 卡片 -->
+        <div class="download-card android" data-platform="android" data-filename="auto_browser.apk">
+            <a href="files/auto_browser.apk" class="card-overlay" download aria-label="下载 Android 客户端"></a>
+            <div class="icon-box">
+                <svg viewBox="0 0 24 24" width="28" height="28">
+                    <path d="M16.608 4.757l1.096-1.897a.382.382 0 0 0-.139-.522.38.38 0 0 0-.522.14l-1.111 1.923a9.4 9.4 0 0 0-3.931-.856c-1.42 0-2.77.306-3.993.856L6.96 2.478a.382.382 0 0 0-.522-.14.382.382 0 0 0-.14.522l1.097 1.897A9.22 9.22 0 0 0 2.25 12h19.5a9.22 9.22 0 0 0-5.142-7.243zM7.5 9.562a.938.938 0 1 1 0-1.875.938.938 0 0 1 0 1.875zm9 0a.938.938 0 1 1 0-1.875.938.938.938 0 0 1 0 1.875zM2.5 13.5h19v3.75a2.25 2.25 0 0 1-2.25 2.25H4.75a2.25 2.25 0 0 1-2.25-2.25V13.5z"/>
+                </svg>
+            </div>
+            <div class="content">
+                <span class="platform-name">Android 客户端</span>
+                <div class="file-info">📦 <span class="file-name-text">auto_browser.apk</span></div>
+                <div class="modify-time" data-status="loading">⏳ 获取修改时间中...</div>
+            </div>
+            <div class="action-icon">⬇</div>
+        </div>
+
+        <!-- iOS 卡片 -->
+        <div class="download-card ios" data-platform="ios" data-filename="auto_browser.ipa">
+            <a href="files/auto_browser.ipa" class="card-overlay" download aria-label="下载 iOS 客户端"></a>
+            <div class="icon-box">
+                <svg viewBox="0 0 24 24" width="28" height="28">
+                    <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.55-.67.92-1.56.81-2.43-.8.03-1.72.53-2.28 1.18-.51.57-.95 1.54-.83 2.42.89.07 1.76-.51 2.3-1.17z"/>
+                </svg>
+            </div>
+            <div class="content">
+                <span class="platform-name">iOS 客户端</span>
+                <div class="file-info">🍎 <span class="file-name-text">auto_browser.ipa</span> <a href="ios.html" class="tutorial-link">📘 安装教程</a></div>
+                <div class="modify-time" data-status="loading">⏳ 获取修改时间中...</div>
+            </div>
+            <div class="action-icon">⬇</div>
+        </div>
+    </div>
+
+    <div class="store-hint">
+        💻 Windows 用户可直接下载安装包，或前往微软商店搜索 “Auok”
+    </div>
+
+    <div class="footer">
+        &copy; 2026 Auok. 保持简洁 · 安全浏览
+    </div>
+</div>
+
+<script>
+    (function() {
+        function formatModifyTime(dateString) {
+            if (!dateString) return null;
+            try {
+                const date = new Date(dateString);
+                if (isNaN(date.getTime())) return null;
+                const year = date.getFullYear();
+                const month = String(date.getMonth() + 1).padStart(2, '0');
+                const day = String(date.getDate()).padStart(2, '0');
+                const hours = String(date.getHours()).padStart(2, '0');
+                const minutes = String(date.getMinutes()).padStart(2, '0');
+                return `${year}-${month}-${day} ${hours}:${minutes}`;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        // 从 version.json 自动刷新卡片的带版本号文件名与下载链接
+        async function syncCardsFromVersionJson() {
+            try {
+                const resp = await fetch('version.json?t=' + Date.now(), { cache: 'no-cache' });
+                if (!resp.ok) return;
+                const data = await resp.json();
+                if (!data || !data.platforms) return;
+
+                if (data.version) {
+                    const badge = document.getElementById('storeBadge');
+                    if (badge) {
+                        badge.textContent = `✅ 最新版本 v${data.version} · PC端已上架微软商店`;
+                    }
+                }
+
+                document.querySelectorAll('.download-card[data-platform]').forEach(card => {
+                    const key = card.getAttribute('data-platform');
+                    const plat = data.platforms[key];
+                    if (!plat || !plat.fileName) return;
+
+                    card.setAttribute('data-filename', plat.fileName);
+                    const overlay = card.querySelector('.card-overlay');
+                    if (overlay) {
+                        overlay.setAttribute('href', 'files/' + plat.fileName);
+                    }
+                    const nameSpan = card.querySelector('.file-name-text');
+                    if (nameSpan) {
+                        nameSpan.textContent = plat.fileName;
+                    }
+                });
+            } catch (_) {
+                // 若尚未部署 version.json，静默沿用页面默认链接
+            }
+        }
+
+        async function fetchAndDisplayModifyTime(cardElement) {
+            const modifyTimeDiv = cardElement.querySelector('.modify-time');
+            if (!modifyTimeDiv) return;
+
+            const linkEl = cardElement.querySelector('.card-overlay');
+            const href = linkEl ? linkEl.getAttribute('href') : cardElement.getAttribute('data-href');
+
+            if (!href || href === '#' || href.startsWith('javascript:')) {
+                modifyTimeDiv.textContent = '📄 无效链接';
+                modifyTimeDiv.classList.add('error');
+                modifyTimeDiv.classList.remove('loading');
+                modifyTimeDiv.setAttribute('data-status', 'error');
+                return;
+            }
+
+            let fullUrl;
+            try {
+                fullUrl = new URL(href, window.location.href).href;
+            } catch (e) {
+                modifyTimeDiv.textContent = '❌ 链接解析失败';
+                modifyTimeDiv.classList.add('error');
+                modifyTimeDiv.classList.remove('loading');
+                return;
+            }
+
+            try {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+                const response = await fetch(fullUrl, {
+                    method: 'HEAD',
+                    cache: 'no-cache',
+                    signal: controller.signal
+                });
+                clearTimeout(timeoutId);
+
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+
+                const lastModified = response.headers.get('Last-Modified');
+                if (lastModified) {
+                    const formatted = formatModifyTime(lastModified);
+                    if (formatted) {
+                        modifyTimeDiv.textContent = `📅 修改时间 ${formatted}`;
+                        modifyTimeDiv.classList.remove('loading', 'error');
+                        modifyTimeDiv.setAttribute('data-status', 'success');
+                    } else {
+                        modifyTimeDiv.textContent = `📅 更新于 ${lastModified}`;
+                        modifyTimeDiv.classList.remove('loading', 'error');
+                    }
+                } else {
+                    modifyTimeDiv.textContent = 'ℹ️ 文件存在，无修改时间戳';
+                    modifyTimeDiv.classList.remove('loading');
+                    modifyTimeDiv.classList.add('error');
+                    modifyTimeDiv.setAttribute('data-status', 'noheader');
+                }
+            } catch (error) {
+                let errorMsg = '';
+                if (error.name === 'AbortError') {
+                    errorMsg = '⏱️ 请求超时，无法获取时间';
+                } else if (error.message.includes('Failed to fetch') || error.message.includes('NetworkError')) {
+                    errorMsg = '🌐 网络异常，无法获取时间';
+                } else if (error.message.includes('HTTP 404')) {
+                    errorMsg = '📂 文件不存在，暂未发布';
+                } else if (error.message.includes('HTTP 403')) {
+                    errorMsg = '🔒 无权访问文件信息';
+                } else {
+                    errorMsg = '❓ 无法获取修改时间';
+                }
+                modifyTimeDiv.textContent = errorMsg;
+                modifyTimeDiv.classList.add('error');
+                modifyTimeDiv.classList.remove('loading');
+                modifyTimeDiv.setAttribute('data-status', 'error');
+            }
+        }
+
+        function initModifyTimes() {
+            const cards = document.querySelectorAll('.download-card');
+            if (!cards.length) return;
+
+            cards.forEach(card => {
+                const modDiv = card.querySelector('.modify-time');
+                if (modDiv && (!modDiv.textContent || modDiv.textContent.includes('获取修改时间'))) {
+                    modDiv.textContent = '⏳ 获取修改时间中...';
+                    modDiv.classList.add('loading');
+                    modDiv.classList.remove('error');
+                }
+                fetchAndDisplayModifyTime(card).catch(() => {});
+            });
+        }
+
+        async function bootstrapDownloadPage() {
+            await syncCardsFromVersionJson();
+            initModifyTimes();
+        }
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', bootstrapDownloadPage);
+        } else {
+            bootstrapDownloadPage();
+        }
+    })();
+</script>
+</body>
+</html>

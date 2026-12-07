@@ -123,17 +123,24 @@ class _BrowserViewState extends State<BrowserView> {
   }
 
   /// 加载双屏起始页并记录时间戳，防止 onUpdateVisitedHistory 短时重入导致二次闪烁重载
-  void _loadWelcomePage(InAppWebViewController controller) {
-    _lastWelcomeLoadAt = DateTime.now();
-    WelcomeManager.getWelcomeContent().then((content) {
+  void _loadWelcomePage(InAppWebViewController controller, {int? initialPage}) {
+    final targetPage =
+        initialPage ?? (widget.tab.lastWelcomePageIndex == 1 ? 1 : 0);
+    final now = DateTime.now();
+    _lastWelcomeLoadAt = now;
+    widget.tab.lastWelcomeLoadAt = now;
+    WelcomeManager.getWelcomeContent(initialPage: targetPage).then((content) {
       // 异步返回期间若用户已跳转到真实网址，不再被欢迎页覆写
       if (!mounted || !WelcomeManager.isWelcomeUrl(widget.tab.url)) return;
-      _lastWelcomeLoadAt = DateTime.now();
+      final loadedAt = DateTime.now();
+      _lastWelcomeLoadAt = loadedAt;
+      widget.tab.lastWelcomeLoadAt = loadedAt;
       controller.loadData(
         data: content,
         mimeType: 'text/html',
         encoding: 'utf-8',
         baseUrl: WebUri('file:///welcome.html'),
+        historyUrl: WebUri('file:///welcome.html'),
       );
     });
   }
@@ -863,6 +870,22 @@ class _BrowserViewState extends State<BrowserView> {
                 });
               }
 
+              // 同步记录双屏起始页当前停留屏号（0: 第一屏首页，1: 第二屏副页）
+              controller.addJavaScriptHandler(
+                handlerName: 'auokWelcomePageChanged',
+                callback: (args) {
+                  if (args.isNotEmpty) {
+                    final raw = args[0];
+                    final pageIdx = (raw == 1 ||
+                            raw == '1' ||
+                            (raw is num && raw.toInt() == 1))
+                        ? 1
+                        : 0;
+                    widget.tab.lastWelcomePageIndex = pageIdx;
+                  }
+                },
+              );
+
               // Add JavaScript Handler for ScriptRunner
               controller.addJavaScriptHandler(
                 handlerName: 'ScriptRunner',
@@ -1174,10 +1197,9 @@ class _BrowserViewState extends State<BrowserView> {
                     if (currentIndex != -1) {
                       browserProvider.updateTabInfo(
                           currentIndex, effectiveUrl, title);
-                      // Allow http/https and welcome.html to be added to history
-                      // The provider's addToHistory method has further filtering for other file:// URLs
-                      if (effectiveUrl.startsWith('http') ||
-                          effectiveUrl.endsWith('welcome.html')) {
+                      // 仅将真实网页（http/https）加入全局历史记录，避免欢迎页占用历史空间
+                      if (effectiveUrl.startsWith('http') &&
+                          !WelcomeManager.isWelcomeUrl(effectiveUrl)) {
                         browserProvider.addToHistory(effectiveUrl, title);
                       }
                     }
@@ -1254,8 +1276,10 @@ class _BrowserViewState extends State<BrowserView> {
                   if (!isTransientBlank &&
                       WelcomeManager.isWelcomeUrl(rawUrlStr)) {
                     // 仅当距离上次加载起始页超过 800ms（例如从普通网页后退回起始页）时重载，避免初始 loadData 触发二次重载
-                    final shouldReloadWelcome = _lastWelcomeLoadAt == null ||
-                        DateTime.now().difference(_lastWelcomeLoadAt!) >
+                    final lastLoadAt =
+                        widget.tab.lastWelcomeLoadAt ?? _lastWelcomeLoadAt;
+                    final shouldReloadWelcome = lastLoadAt == null ||
+                        DateTime.now().difference(lastLoadAt) >
                             const Duration(milliseconds: 800);
                     if (shouldReloadWelcome) {
                       _loadWelcomePage(controller);

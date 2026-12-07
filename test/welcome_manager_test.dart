@@ -67,6 +67,8 @@ void main() {
       expect(html, contains('__auokPagerDrag'));
       expect(html, contains('__auokPagerEnd'));
       expect(html, contains('__auokGetCurrentPage'));
+      expect(html, contains('__auokToggleWelcomePage'));
+      expect(html, contains('auokWelcomePageChanged'));
       expect(html, contains('__auokHasRecentUserGesture'));
       expect(html, contains('auok-night-mode'));
       expect(html, contains('auok-font-size-adjust'));

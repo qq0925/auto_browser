@@ -9,9 +9,6 @@ workflows:
       flutter: stable
       xcode: latest
       cocoapods: default
-      vars:
-        PUSH_API_URL: "http://test.txsj.ink/push.php"
-        UPLOAD_TOKEN: "lwd54088"
 
     scripts:
       - name: Get dependencies
@@ -104,19 +101,24 @@ workflows:
               if len(sys.argv) < 2:
                   print("Please provide zip path")
               else:
-                  process_zip(sys.argv[1])
+                  out_name = sys.argv[2] if len(sys.argv) >= 3 else None
+                  process_zip(sys.argv[1], out_name)
           EOF
 
       - name: Process Artifacts (Rename & Convert)
         script: |
-          # 1. 处理 Android APK
+          # 从 pubspec.yaml 自动提取当前版本号 (如 1.2.0+32 -> 1.2.0)
+          APP_VERSION=$(python3 -c "import re; s=open('pubspec.yaml', encoding='utf-8').read(); m=re.search(r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)', s, re.M); print(m.group(1) if m else '1.0.0')")
+          echo "Detected pubspec version: $APP_VERSION"
+
+          # 1. 处理 Android APK（附带版本号）
           APK_SOURCE="build/app/outputs/flutter-apk/app-release.apk"
           if [ -f "$APK_SOURCE" ]; then
-              echo "Renaming Android APK..."
-              mv "$APK_SOURCE" auto_browser.apk
+              echo "Renaming Android APK to auto_browser_v${APP_VERSION}.apk..."
+              mv "$APK_SOURCE" "auto_browser_v${APP_VERSION}.apk"
           fi
 
-          # 2. 处理 iOS (Runner.app -> Temp Zip -> IPA)
+          # 2. 处理 iOS (Runner.app -> Temp Zip -> 带版本号 IPA)
           IOS_SOURCE="build/ios/iphoneos/Runner.app"
           if [ -d "$IOS_SOURCE" ]; then
               echo "Packing iOS Runner.app to temp zip..."
@@ -124,13 +126,13 @@ workflows:
               zip -r -q temp_runner.zip Runner.app
               popd
 
-              echo "Running Python conversion..."
-              python3 ipa_converter.py build/ios/iphoneos/temp_runner.zip
+              echo "Running Python conversion to auto_browser_v${APP_VERSION}.ipa..."
+              python3 ipa_converter.py build/ios/iphoneos/temp_runner.zip "auto_browser_v${APP_VERSION}.ipa"
           fi
 
     artifacts:
-      - auto_browser.apk
-      - auto_browser.ipa
+      - auto_browser_v*.apk
+      - auto_browser_v*.ipa
 
     publishing:
       email:
