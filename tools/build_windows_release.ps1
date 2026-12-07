@@ -31,16 +31,15 @@ Write-Host "开始打包 MSIX ($outputName.msix)..."
 dart run msix:create
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$downloadsDir = Join-Path $env:USERPROFILE "Downloads"
-$releaseDir = Join-Path $repoRoot "build\windows\x64\runner\Release"
-$sourceExe = Join-Path $releaseDir "auto_browser.exe"
-$versionedExe = Join-Path $downloadsDir "$outputName.exe"
+$packageExeScript = Join-Path $repoRoot "package_exe.ps1"
+& powershell -NoProfile -ExecutionPolicy Bypass -File $packageExeScript
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-if (Test-Path $sourceExe) {
-    Copy-Item -Path $sourceExe -Destination $versionedExe -Force
-    Write-Host "已导出带版本号 EXE: $versionedExe"
+$downloadsDir = 'C:\Users\79277\Downloads'
+if (-not (Test-Path $downloadsDir)) {
+    $downloadsDir = Join-Path $env:USERPROFILE "Downloads"
 }
-
+$versionedExe = Join-Path $downloadsDir "$outputName.exe"
 $msixPath = Join-Path $downloadsDir "$outputName.msix"
 Write-Host "打包完成！"
 Write-Host "  - MSIX: $msixPath"

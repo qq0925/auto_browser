@@ -1,6 +1,31 @@
+param(
+    [switch]$SyncPubspecOnly
+)
+
 $ErrorActionPreference = 'Stop'
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$pubspecPath = Join-Path $scriptDir 'pubspec.yaml'
+$pubspecContent = Get-Content -Path $pubspecPath -Raw -Encoding UTF8
+if ($pubspecContent -notmatch '(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+([0-9]+))?') {
+    Write-Error "无法从 pubspec.yaml 解析 version 字段"
+    exit 1
+}
+$appVersion = $Matches[1]
+$buildNum = if ($Matches[2]) { $Matches[2] } else { '0' }
+
+if ($SyncPubspecOnly) {
+    $msixVersion = "$appVersion.0"
+    $outputName = "auto_browser_v$appVersion"
+    $updated = [regex]::Replace($pubspecContent, '(?m)^(\s*msix_version:\s*).+$', "`${1}$msixVersion")
+    $updated = [regex]::Replace($updated, '(?m)^(\s*output_name:\s*).+$', "`${1}$outputName")
+    if ($updated -ne $pubspecContent) {
+        [System.IO.File]::WriteAllText($pubspecPath, $updated, (New-Object System.Text.UTF8Encoding($false)))
+    }
+    Write-Output $appVersion
+    exit 0
+}
+
 $releaseDir = Join-Path $scriptDir 'build\windows\x64\runner\Release'
 $exeTarget = Join-Path $releaseDir 'auto_browser.exe'
 
@@ -17,7 +42,7 @@ $downloadsDir = 'C:\Users\79277\Downloads'
 if (-not (Test-Path $downloadsDir)) {
     $downloadsDir = Join-Path $env:USERPROFILE 'Downloads'
 }
-$outExe = Join-Path $downloadsDir 'auto_browser.exe'
+$outExe = Join-Path $downloadsDir "auto_browser_v$appVersion.exe"
 
 $tempDir = Join-Path $env:TEMP ('auok_pack_' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
@@ -51,6 +76,11 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Diagnostics;
 
+[assembly: AssemblyTitle("Auok Browser")]
+[assembly: AssemblyProduct("Auok 浏览器")]
+[assembly: AssemblyVersion("$appVersion.$buildNum")]
+[assembly: AssemblyFileVersion("$appVersion.$buildNum")]
+
 class Program {
     [STAThread]
     static void Main(string[] args) {
@@ -58,7 +88,7 @@ class Program {
             string appDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "AuokBrowser",
-                "v1.1.23_31_$stamp"
+                "v${appVersion}_${buildNum}_$stamp"
             );
             string exePath = Path.Combine(appDir, "auto_browser.exe");
             if (!File.Exists(exePath)) {
@@ -109,6 +139,7 @@ class Program {
         Write-Error "csc.exe 编译失败，退出码: $LASTEXITCODE"
         exit 1
     }
+    Write-Host "已生成带版本号 EXE: $outExe"
 
 }
 finally {
