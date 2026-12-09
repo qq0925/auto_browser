@@ -1,5 +1,7 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:auto_browser/models/download_task.dart';
+import 'package:auto_browser/services/background_keep_alive_service.dart';
 import 'package:auto_browser/services/download_service.dart';
 
 void main() {
@@ -63,6 +65,42 @@ void main() {
       expect(restored.status, DownloadStatus.paused);
       expect(restored.userAgent, task.userAgent);
       expect(restored.cookies, task.cookies);
+    });
+
+    test('Windows 资源管理器定位参数拼接与目录可写性探测', () async {
+      expect(
+        DownloadService.buildExplorerSelectArgs(r'C:\Users\demo\Downloads\app.exe'),
+        [r'/select,C:\Users\demo\Downloads\app.exe'],
+      );
+
+      final tmpDir = await Directory.systemTemp.createTemp('auok_dl_probe_');
+      addTearDown(() async {
+        if (await tmpDir.exists()) {
+          await tmpDir.delete(recursive: true);
+        }
+      });
+      expect(await DownloadService.isDirectoryWritable(tmpDir), isTrue);
+      expect(tmpDir.listSync(), isEmpty);
+
+      final missingDir = Directory('${tmpDir.path}${Platform.pathSeparator}nonexistent');
+      expect(await DownloadService.isDirectoryWritable(missingDir), isFalse);
+    });
+
+    test('BackgroundKeepAliveService 支持活跃下载后台保活计数联动', () async {
+      BackgroundKeepAliveService.resetForTest();
+      expect(BackgroundKeepAliveService.isKeepAliveActive, isFalse);
+
+      // 即使未运行自动化脚本，只要存在活跃下载任务也应保持后台保活激活
+      await BackgroundKeepAliveService.setEnabled(false);
+      await BackgroundKeepAliveService.syncDownloadCount(1);
+      expect(BackgroundKeepAliveService.activeDownloadCount, 1);
+      expect(BackgroundKeepAliveService.isKeepAliveActive, isTrue);
+
+      await BackgroundKeepAliveService.syncDownloadCount(0);
+      expect(BackgroundKeepAliveService.activeDownloadCount, 0);
+      expect(BackgroundKeepAliveService.isKeepAliveActive, isFalse);
+
+      BackgroundKeepAliveService.resetForTest();
     });
   });
 }

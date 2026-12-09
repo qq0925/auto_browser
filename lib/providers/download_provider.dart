@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as path;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/download_task.dart';
+import '../services/background_keep_alive_service.dart';
 import '../services/download_service.dart';
 
 /// 全局多任务下载状态管理器
@@ -61,6 +62,7 @@ class DownloadProvider with ChangeNotifier {
   Future<void> ensureInitialized() => _initFuture;
 
   void _safeNotifyListeners() {
+    unawaited(BackgroundKeepAliveService.syncDownloadCount(activeCount));
     if (!_isDisposed) {
       notifyListeners();
     }
@@ -69,6 +71,7 @@ class DownloadProvider with ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    unawaited(BackgroundKeepAliveService.syncDownloadCount(0));
     for (final taskId in _activeSubscriptions.keys.toList()) {
       _cleanupTaskHandles(taskId);
     }

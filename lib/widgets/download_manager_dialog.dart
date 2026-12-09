@@ -167,11 +167,16 @@ class _DownloadManagerDialogState extends State<DownloadManagerDialog>
           backgroundColor: isDark ? const Color(0xFF222222) : Colors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+          clipBehavior: Clip.antiAlias,
           child: SizedBox(
             width: dialogWidth,
             height: dialogHeight,
-            child: Column(
-              children: [
+            // 内置独立 ScaffoldMessenger，确保弹窗内打开失败/缺失文件的 SnackBar 直接浮现于弹窗底部而非被遮挡
+            child: ScaffoldMessenger(
+              child: Scaffold(
+                backgroundColor: Colors.transparent,
+                body: Column(
+                  children: [
                 // 顶部标题栏
                 Container(
                   padding: const EdgeInsets.fromLTRB(16, 12, 12, 0),
@@ -241,7 +246,9 @@ class _DownloadManagerDialogState extends State<DownloadManagerDialog>
                     ],
                   ),
                 ),
-              ],
+                  ],
+                ),
+              ),
             ),
           ),
         );
@@ -282,15 +289,20 @@ class _DownloadManagerDialogState extends State<DownloadManagerDialog>
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       itemCount: tasks.length,
       separatorBuilder: (_, __) => const SizedBox(height: 10),
-      itemBuilder: (context, index) {
+      itemBuilder: (itemContext, index) {
         final task = tasks[index];
-        return _buildTaskCard(task, provider, isDark);
+        return _buildTaskCard(itemContext, task, provider, isDark);
       },
     );
   }
 
   /// 单个任务卡片
-  Widget _buildTaskCard(DownloadTask task, DownloadProvider provider, bool isDark) {
+  Widget _buildTaskCard(
+    BuildContext cardContext,
+    DownloadTask task,
+    DownloadProvider provider,
+    bool isDark,
+  ) {
     final isDownloading = task.status == DownloadStatus.downloading;
     final isPaused = task.status == DownloadStatus.paused;
     final isPending = task.status == DownloadStatus.pending;
@@ -340,7 +352,7 @@ class _DownloadManagerDialogState extends State<DownloadManagerDialog>
               ),
               const SizedBox(width: 8),
               // 快捷操作按钮组
-              _buildActionButtons(task, provider),
+              _buildActionButtons(cardContext, task, provider),
             ],
           ),
 
@@ -396,9 +408,17 @@ class _DownloadManagerDialogState extends State<DownloadManagerDialog>
         style: TextStyle(fontSize: 12, color: Colors.grey),
       );
     } else if (task.status == DownloadStatus.completed) {
+      final hasWarning = task.error != null && task.error!.isNotEmpty;
       return Text(
-        '下载完成 · ${task.formattedTotalSize}',
-        style: const TextStyle(fontSize: 12, color: Color(0xFF4CAF50)),
+        hasWarning
+            ? '${task.error} · ${task.formattedTotalSize}'
+            : '下载完成 · ${task.formattedTotalSize}',
+        style: TextStyle(
+          fontSize: 12,
+          color: hasWarning ? Colors.orange : const Color(0xFF4CAF50),
+        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       );
     } else if (task.status == DownloadStatus.failed) {
       return Text(
@@ -416,7 +436,11 @@ class _DownloadManagerDialogState extends State<DownloadManagerDialog>
   }
 
   /// 卡片右侧动作按钮
-  Widget _buildActionButtons(DownloadTask task, DownloadProvider provider) {
+  Widget _buildActionButtons(
+    BuildContext cardContext,
+    DownloadTask task,
+    DownloadProvider provider,
+  ) {
     if (task.status == DownloadStatus.downloading) {
       return Row(
         mainAxisSize: MainAxisSize.min,
@@ -460,19 +484,23 @@ class _DownloadManagerDialogState extends State<DownloadManagerDialog>
         mainAxisSize: MainAxisSize.min,
         children: [
           // 打开文件按钮
-          IconButton(
-            icon: const Icon(Icons.launch_rounded, color: Colors.blueAccent),
-            tooltip: '打开文件',
-            onPressed: () => DownloadService.openFile(context, task.filePath),
+          Builder(
+            builder: (btnCtx) => IconButton(
+              icon: const Icon(Icons.launch_rounded, color: Colors.blueAccent),
+              tooltip: '打开文件',
+              onPressed: () => DownloadService.openFile(btnCtx, task.filePath),
+            ),
           ),
           // 资源管理器定位 / 移动端分享
-          IconButton(
-            icon: Icon(
-              Platform.isWindows ? Icons.folder_open_rounded : Icons.share_rounded,
-              color: Colors.teal,
+          Builder(
+            builder: (btnCtx) => IconButton(
+              icon: Icon(
+                Platform.isWindows ? Icons.folder_open_rounded : Icons.share_rounded,
+                color: Colors.teal,
+              ),
+              tooltip: Platform.isWindows ? '在文件夹中显示' : '分享文件',
+              onPressed: () => DownloadService.showInFolder(btnCtx, task.filePath),
             ),
-            tooltip: Platform.isWindows ? '在文件夹中显示' : '分享文件',
-            onPressed: () => DownloadService.showInFolder(context, task.filePath),
           ),
           // 删除记录菜单
           PopupMenuButton<String>(

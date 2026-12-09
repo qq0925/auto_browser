@@ -26,6 +26,7 @@ import 'package:auto_browser/widgets/add_script_dialog.dart';
 import 'package:auto_browser/widgets/bookmarks_history_dialog.dart';
 import 'package:auto_browser/widgets/browser_settings_dialog.dart';
 import 'package:auto_browser/widgets/browser_view.dart';
+import 'package:auto_browser/widgets/download_manager_dialog.dart';
 import 'package:auto_browser/widgets/page_info_dialog.dart';
 import 'package:auto_browser/widgets/right_script_panel.dart';
 import 'package:auto_browser/widgets/update_check_dialog.dart';
@@ -1440,6 +1441,49 @@ void main() {
       // 开屏延后期间尚未创建 InAppWebView 与 FocusScope，不抢占首帧焦点
       expect(find.byType(InAppWebView), findsNothing);
       expect(find.byType(CircularProgressIndicator), findsNothing);
+    });
+
+    testWidgets(
+        '回归：DownloadManagerDialog 缺失文件提示展示与弹窗内部可见 SnackBar',
+        (tester) async {
+      final taskJson = jsonEncode([
+        DownloadTask(
+          id: 't_missing',
+          url: 'https://example.com/missing.apk',
+          fileName: 'missing.apk',
+          filePath: '${Directory.systemTemp.path}${Platform.pathSeparator}auok_missing_12345.apk',
+          receivedBytes: 1024,
+          totalBytes: 1024,
+          status: DownloadStatus.completed,
+        ).toJson(),
+      ]);
+      SharedPreferences.setMockInitialValues({'auok_download_tasks_v1': taskJson});
+
+      final dp = DownloadProvider();
+      await tester.runAsync(() => dp.ensureInitialized());
+      addTearDown(dp.dispose);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<DownloadProvider>.value(
+          value: dp,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: DownloadManagerDialog(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('文件已被移动或删除'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('打开文件'));
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('文件不存在或已被移除'), findsOneWidget);
     });
   });
 }
