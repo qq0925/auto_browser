@@ -77,7 +77,7 @@ using System.Reflection;
 using System.Diagnostics;
 
 [assembly: AssemblyTitle("Auok Browser")]
-[assembly: AssemblyProduct("Auok 浏览器")]
+[assembly: AssemblyProduct("Auok Browser")]
 [assembly: AssemblyVersion("$appVersion.$buildNum")]
 [assembly: AssemblyFileVersion("$appVersion.$buildNum")]
 

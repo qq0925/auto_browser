@@ -1406,6 +1406,41 @@ void main() {
       // 消耗掉 addToHistory 的防抖持久化定时器
       await tester.pump(const Duration(seconds: 2));
     });
+
+    testWidgets(
+        '回归：BrowserView 在 Windows 开屏阶段设置 deferWebViewCreation 时延后创建内核不提前抢焦点',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final browser = BrowserProvider();
+      final scriptProvider = ScriptProvider();
+      addTearDown(browser.dispose);
+      addTearDown(scriptProvider.dispose);
+      await tester.runAsync(() => browser.ensureInitialized());
+
+      final tab = BrowserTab(id: 't_defer');
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<BrowserProvider>.value(value: browser),
+            ChangeNotifierProvider<ScriptProvider>.value(value: scriptProvider),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: BrowserView(
+                tab: tab,
+                isActive: true,
+                deferWebViewCreation: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // 开屏延后期间尚未创建 InAppWebView 与 FocusScope，不抢占首帧焦点
+      expect(find.byType(InAppWebView), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    });
   });
 }
 

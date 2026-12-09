@@ -18,11 +18,13 @@ import '../utils/welcome_manager.dart';
 class BrowserView extends StatefulWidget {
   final BrowserTab tab;
   final bool isActive;
+  final bool deferWebViewCreation;
 
   const BrowserView({
     super.key,
     required this.tab,
     this.isActive = true,
+    this.deferWebViewCreation = false,
   });
 
   /// 解析内置资产页面名称（guide.html / test_page.html），避免本地或相对 URL 在三端加载空白
@@ -71,6 +73,9 @@ class _BrowserViewState extends State<BrowserView> {
   DateTime? _lastAssetLoadAt;
   String? _lastLoadedAssetName;
   bool _hideMediaFloatPill = false;
+  final FocusScopeNode _webViewFocusScopeNode =
+      FocusScopeNode(debugLabel: 'auok_webview_focus_scope');
+  bool _isWindowsWebViewFocusedReady = false;
 
   /// 通过 rootBundle 加载内置静态网页（解决 file:///guide.html 等相对路径在三端跳转空白的问题）
   Future<bool> _loadBuiltinAssetByName(
@@ -153,9 +158,40 @@ class _BrowserViewState extends State<BrowserView> {
 
   @override
   void dispose() {
+    _webViewFocusScopeNode.dispose();
     _proxyEnvironment?.dispose();
     _proxyEnvironment = null;
     super.dispose();
+  }
+
+  /// Windows WebView2 在合成纹理模式下需要等待宿主窗口显示、纹理就绪后再同步焦点，
+  /// 防止首个标签页在开屏遮挡或 SizedBox 占位阶段提前占死 FocusNode 导致输入法异常
+  void _scheduleWindowsWebViewFocusSync({bool resetFirst = false}) {
+    if (!Platform.isWindows ||
+        !mounted ||
+        !widget.isActive ||
+        widget.deferWebViewCreation) {
+      return;
+    }
+    if (resetFirst && _isWindowsWebViewFocusedReady) {
+      _webViewFocusScopeNode.unfocus();
+    }
+    if (!_isWindowsWebViewFocusedReady) {
+      setState(() {
+        _isWindowsWebViewFocusedReady = true;
+      });
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.isActive || widget.deferWebViewCreation) {
+        return;
+      }
+      _webViewFocusScopeNode.requestFocus();
+      try {
+        widget.tab.controller?.evaluateJavascript(
+          source: 'try { window.focus(); } catch(_) {}',
+        );
+      } catch (_) {}
+    });
   }
 
   void _syncProxyEnvironment() {
@@ -215,9 +251,16 @@ class _BrowserViewState extends State<BrowserView> {
   void didUpdateWidget(covariant BrowserView oldWidget) {
     super.didUpdateWidget(oldWidget);
     _syncProxyEnvironment();
-    // 当该标签页从后台切换到前台显示时，检测页面是否处于空白/未加载状态并补救触发加载
+    // 失活的后台标签在 IndexedStack 中释放焦点，避免干扰当前前景标签页输入法
+    if (!widget.isActive && oldWidget.isActive) {
+      _webViewFocusScopeNode.unfocus();
+    }
+    // 当该标签页从后台切换到前台显示时，检测页面是否处于空白/未加载状态并补救触发加载，同时重同步 Windows 焦点
     if (widget.isActive && !oldWidget.isActive) {
       _checkAndEnsurePageLoaded();
+      if (_isWindowsWebViewFocusedReady) {
+        _scheduleWindowsWebViewFocusSync(resetFirst: true);
+      }
     }
   }
 
@@ -488,10 +531,23 @@ class _BrowserViewState extends State<BrowserView> {
       color: isDarkMode ? Colors.black : Colors.white,
       child: Stack(
         children: [
-          if (Platform.isWindows && _isPreparingProxyEnv)
-            const Center(child: CircularProgressIndicator())
+          if (Platform.isWindows &&
+              (_isPreparingProxyEnv || widget.deferWebViewCreation))
+            Container(
+              color: isDarkMode ? Colors.black : Colors.white,
+              child: _isPreparingProxyEnv
+                  ? const Center(child: CircularProgressIndicator())
+                  : null,
+            )
           else
-            InAppWebView(
+            ExcludeFocus(
+              excluding: !widget.isActive ||
+                  (Platform.isWindows && !_isWindowsWebViewFocusedReady),
+              child: FocusScope(
+                node: _webViewFocusScopeNode,
+                canRequestFocus: widget.isActive &&
+                    (!Platform.isWindows || _isWindowsWebViewFocusedReady),
+                child: InAppWebView(
               key: ValueKey('${widget.tab.id}_$_activeProxyAddr'),
               webViewEnvironment:
                   Platform.isWindows ? _proxyEnvironment : null,
@@ -844,6 +900,13 @@ class _BrowserViewState extends State<BrowserView> {
                   browserProvider.applyFontSizeToController(controller);
                 }
               } catch (_) {}
+
+              // Windows 端等待首帧纹理与 Bounds 位置绑定完成后再统一激活焦点，避免首个标签页输入法异常
+              if (Platform.isWindows) {
+                Future.delayed(const Duration(milliseconds: 120), () {
+                  _scheduleWindowsWebViewFocusSync();
+                });
+              }
 
               // Check if we need to load welcome page (new tab or empty url)
               if (WelcomeManager.isWelcomeUrl(widget.tab.url)) {
@@ -1528,7 +1591,9 @@ class _BrowserViewState extends State<BrowserView> {
                 mimeType: mimeType,
               );
             },
-          ),
+                ),
+              ),
+            ),
           // 网页悬浮视频嗅探提示胶囊（仅非执行期且已嗅探到媒体链接时出现）
           if (widget.isActive &&
               !widget.tab.isExecutingScript &&

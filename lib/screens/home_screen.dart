@@ -1973,22 +1973,26 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                   ),
                   body: Stack(
                     children: [
-                      // WebView 区域：仅在标签列表、当前激活索引或任意标签代理配置变更时重建（同步触发 Windows WebView2 环境热切换）
+                      // WebView 区域：仅在标签列表、当前激活索引、代理配置或 Windows 首屏延后状态变更时重建
                       Selector<
                           BrowserProvider,
                           ({
                             List<String> tabIds,
                             List<String> proxySignatures,
-                            int currentIndex
+                            int currentIndex,
+                            bool deferWindowsInit,
                           })>(
                         selector: (_, bp) => (
                           tabIds: bp.tabs.map((t) => t.id).toList(),
                           proxySignatures:
                               bp.tabs.map((t) => t.proxySignature).toList(),
                           currentIndex: bp.currentIndex,
+                          deferWindowsInit:
+                              Platform.isWindows && _isAppStarting,
                         ),
                         shouldRebuild: (prev, next) =>
                             prev.currentIndex != next.currentIndex ||
+                            prev.deferWindowsInit != next.deferWindowsInit ||
                             !listEquals(prev.tabIds, next.tabIds) ||
                             !listEquals(
                                 prev.proxySignatures, next.proxySignatures),
@@ -2008,6 +2012,8 @@ class _BrowserHomePageState extends State<BrowserHomePage>
                                       tab: entry.value,
                                       isActive:
                                           entry.key == tabState.currentIndex,
+                                      deferWebViewCreation:
+                                          tabState.deferWindowsInit,
                                     ))
                                 .toList(),
                           );

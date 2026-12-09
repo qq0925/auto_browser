@@ -1,4 +1,4 @@
-# Windows 一键发布脚本：自动读取 pubspec.yaml 版本号并生成带版本号的 .msix 与 .exe 产物
+﻿# Windows 一键发布脚本：自动读取 pubspec.yaml 版本号并生成带版本号的 .msix 与 .exe 产物
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
