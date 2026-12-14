@@ -29,6 +29,24 @@ function isValidHttpUrl($url) {
     return $scheme === 'http' || $scheme === 'https';
 }
 
+// 规范化并校验可选的手动 Logo 图片链接（留空表示由前台自动获取网站 Logo）
+function normalizeLogoUrl($rawLogo) {
+    $logo = trim(preg_replace('/\s+/', '', (string) $rawLogo));
+    if ($logo === '') {
+        return array('ok' => true, 'logo' => '');
+    }
+    if (!preg_match('/^[a-z][a-z0-9+\-.]*:\/\//i', $logo)) {
+        $logo = 'https://' . $logo;
+    }
+    if (!isValidHttpUrl($logo)) {
+        return array('ok' => false, 'msg' => 'Logo 链接仅支持 http:// 或 https:// 网址');
+    }
+    if (strlen($logo) > 512) {
+        return array('ok' => false, 'msg' => 'Logo 链接过长（最多 512 字符）');
+    }
+    return array('ok' => true, 'logo' => $logo);
+}
+
 // 探测单条 URL 的 HTTP 状态码（返回 0 表示连接失败/超时）
 function checkUrlStatus($targetUrl) {
     if (!function_exists('curl_init')) {
@@ -280,11 +298,18 @@ switch ($action) {
     case 'apply':
         $name = trim(isset($_POST['name']) ? $_POST['name'] : '');
         $rawUrl = trim(isset($_POST['url']) ? $_POST['url'] : '');
+        $rawLogo = isset($_POST['logo']) ? $_POST['logo'] : '';
         $page = intval(isset($_POST['page']) ? $_POST['page'] : 2);
 
         if ($name === '' || $rawUrl === '') {
             response(400, '游戏名称和网址不能为空');
         }
+
+        $logoCheck = normalizeLogoUrl($rawLogo);
+        if (!$logoCheck['ok']) {
+            response(400, $logoCheck['msg']);
+        }
+        $logo = $logoCheck['logo'];
 
         // 先探测网址可达性并自动确定协议头（https -> http）
         $probe = resolveValidUrl($rawUrl);
@@ -302,7 +327,7 @@ switch ($action) {
         $urlKey = normalizeUrlKey($url);
         $errorMsg = '';
 
-        $ok = mutateGames($dataFile, function (&$list) use ($name, $url, $page, $urlKey, &$errorMsg) {
+        $ok = mutateGames($dataFile, function (&$list) use ($name, $url, $logo, $page, $urlKey, &$errorMsg) {
             $pendingCount = 0;
             foreach ($list as $item) {
                 if (isset($item['status']) && $item['status'] === 'pending') {
@@ -323,6 +348,7 @@ switch ($action) {
                 'id' => uniqid('game_'),
                 'name' => $safeName,
                 'url' => $url,
+                'logo' => $logo,
                 'page' => $page,
                 'status' => 'pending',
                 'time' => date('Y-m-d H:i:s')
@@ -344,11 +370,18 @@ switch ($action) {
         }
         $name = trim(isset($_POST['name']) ? $_POST['name'] : '');
         $rawUrl = trim(isset($_POST['url']) ? $_POST['url'] : '');
+        $rawLogo = isset($_POST['logo']) ? $_POST['logo'] : '';
         $page = intval(isset($_POST['page']) ? $_POST['page'] : 1);
 
         if ($name === '' || $rawUrl === '') {
             response(400, '游戏名称和网址不能为空');
         }
+
+        $logoCheck = normalizeLogoUrl($rawLogo);
+        if (!$logoCheck['ok']) {
+            response(400, $logoCheck['msg']);
+        }
+        $logo = $logoCheck['logo'];
 
         $probe = resolveValidUrl($rawUrl);
         if (!$probe['ok']) {
@@ -363,7 +396,7 @@ switch ($action) {
         $urlKey = normalizeUrlKey($url);
         $errorMsg = '';
 
-        $ok = mutateGames($dataFile, function (&$list) use ($name, $url, $page, $urlKey, &$errorMsg) {
+        $ok = mutateGames($dataFile, function (&$list) use ($name, $url, $logo, $page, $urlKey, &$errorMsg) {
             foreach ($list as $item) {
                 if (isset($item['url']) && normalizeUrlKey($item['url']) === $urlKey && (!isset($item['status']) || $item['status'] !== 'rejected')) {
                     $errorMsg = '该网址已在收录列表或审核队列中';
@@ -375,6 +408,7 @@ switch ($action) {
                 'id' => uniqid('game_'),
                 'name' => $safeName,
                 'url' => $url,
+                'logo' => $logo,
                 'page' => $page,
                 'status' => 'approved',
                 'time' => date('Y-m-d H:i:s')
@@ -399,11 +433,12 @@ switch ($action) {
         $decision = isset($_POST['decision']) ? $_POST['decision'] : '';
         $targetPage = isset($_POST['page']) ? intval($_POST['page']) : 0;
         $idsJson = isset($_POST['ids']) ? $_POST['ids'] : '';
+        $rawLogo = isset($_POST['logo']) ? $_POST['logo'] : '';
 
         $statusCode = 200;
         $statusMsg = '操作成功，前台页面已同步更新';
 
-        $ok = mutateGames($dataFile, function (&$list) use ($id, $decision, $targetPage, $idsJson, &$statusCode, &$statusMsg) {
+        $ok = mutateGames($dataFile, function (&$list) use ($id, $decision, $targetPage, $idsJson, $rawLogo, &$statusCode, &$statusMsg) {
             // 同组（同状态同屏）按新 ID 顺序重排所在槽位，不影响其余数据顺序
             if ($decision === 'reorder') {
                 $orderedIds = json_decode($idsJson, true);
@@ -467,6 +502,14 @@ switch ($action) {
                             return false;
                         }
                         $item['page'] = $targetPage;
+                    } elseif ($decision === 'update_logo') {
+                        $logoCheck = normalizeLogoUrl($rawLogo);
+                        if (!$logoCheck['ok']) {
+                            $statusCode = 400;
+                            $statusMsg = $logoCheck['msg'];
+                            return false;
+                        }
+                        $item['logo'] = $logoCheck['logo'];
                     } else {
                         $statusCode = 400;
                         $statusMsg = '无效的操作指令';
